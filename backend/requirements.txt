@@ -1,0 +1,15 @@
+twilio
+python-dotenv
+livekit-api
+livekit-agents>=1.8.10,<2
+livekit-plugins-deepgram>=1.8.10,<2
+livekit-plugins-elevenlabs>=1.8.10,<2
+livekit-plugins-google>=1.8.10,<2
+livekit-plugins-cartesia>=1.8.10,<2
+livekit-plugins-silero>=1.8.10,<2
+fastapi
+uvicorn
+httpx>=0.28,<1
+cryptography>=44,<51
+google-auth>=2.35,<3
+google-auth-oauthlib>=1.2,<2

@@ -68,16 +68,22 @@ def browser_metadata(raw):
             result["conversation_id"] = UUID(value["conversation_id"]).hex
         except (ValueError, TypeError, AttributeError):
             raise ValueError("Browser conversation metadata is invalid.") from None
+    if 'interview' in value:
+        if type(value['interview']) is not bool:
+            raise ValueError('Browser interview mode must be a boolean.')
+        result['interview'] = value['interview']
     return result
 
 
-def create_browser_session(settings=None, *, conversation_id=None, store=None):
+def create_browser_session(settings=None, *, conversation_id=None, store=None, interview=False):
+    if type(interview) is not bool:
+        raise ValueError('Interview mode must be a boolean.')
     settings = settings or BrowserVoiceSettings.from_env()
     session_id = uuid4().hex
     room = room_name(session_id)
     identity = participant_identity(session_id)
     conversation_id = (store or ConversationStore()).bind_session(session_id, conversation_id)
-    metadata = json.dumps({"mode": "browser", "session_id": session_id, "participant_identity": identity, "conversation_id": conversation_id})
+    metadata = json.dumps({"mode": "browser", "session_id": session_id, "participant_identity": identity, "conversation_id": conversation_id, "interview": interview})
     token = (api.AccessToken(settings.api_key, settings.api_secret)
              .with_identity(identity).with_name("You")
              .with_ttl(timedelta(minutes=2))

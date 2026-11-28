@@ -306,4 +306,8 @@ def google_tools_for_call(phone_number: str | None) -> list:
 
 def google_tools_for_browser(*, activity=None) -> list:
     """Only called for the authenticated owner's server-dispatched browser room."""
-    return find_function_tools(GoogleVoiceTools(GoogleSettings.from_env(), activity=activity))
+    try:
+        return find_function_tools(GoogleVoiceTools(GoogleSettings.from_env(), activity=activity))
+    except (GoogleIntegrationError, ValueError):
+        # Broken Google configuration must not prevent connection repair tools loading.
+        return []

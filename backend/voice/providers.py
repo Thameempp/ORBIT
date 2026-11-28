@@ -15,6 +15,15 @@ DEFAULT_LLM_MODEL = 'google/gemini-3.5-flash-lite'
 GOOGLE_LLM_ENDPOINT = 'https://generativelanguage.googleapis.com'
 
 
+def refresh_tts_credentials(env_file: Path = BACKEND_DIR / '.env'):
+    """Apply a rotated Cartesia key on new jobs; never switch providers."""
+    values = dotenv_values(env_file)
+    if 'CARTESIA_API_KEY' in values:
+        os.environ.pop('CARTESIA_API_KEY', None)
+        if value := (values.get('CARTESIA_API_KEY') or '').strip():
+            os.environ['CARTESIA_API_KEY'] = value
+
+
 def refresh_google_credentials(env_file: Path = BACKEND_DIR / '.env'):
     """Use the owner's current Google key when a new worker job starts."""
     names = ('GOOGLE_API_KEY', 'GEMINI_API_KEY')

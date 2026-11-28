@@ -10,7 +10,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
-from google.auth.exceptions import GoogleAuthError
+from google.auth.exceptions import GoogleAuthError, TransportError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 
@@ -26,7 +26,9 @@ _refresh_lock = threading.Lock()
 
 
 class GoogleIntegrationError(RuntimeError):
-    pass
+    def __init__(self, message, *, code='unavailable'):
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -50,7 +52,7 @@ class GoogleSettings:
         try:
             ZoneInfo(timezone)
         except (KeyError, ValueError):
-            raise GoogleIntegrationError("GOOGLE_TIMEZONE must be a valid IANA time zone.") from None
+            raise GoogleIntegrationError("GOOGLE_TIMEZONE must be a valid IANA time zone.", code='needs_setup') from None
         owner = os.getenv("GOOGLE_OWNER_PHONE_NUMBER", "").strip()
         return cls(
             client_file=path("GOOGLE_OAUTH_CLIENT_FILE", "var/google/oauth-client.json"),
@@ -75,22 +77,30 @@ def save_credentials(credentials: Credentials, path: Path) -> None:
             os.unlink(temporary)
 
 
-def load_credentials(settings: GoogleSettings) -> Credentials:
+def load_credentials(settings: GoogleSettings, *, force_refresh=False) -> Credentials:
     with _refresh_lock:
         try:
             # Preserve the granted scopes in the file rather than assuming them.
             credentials = Credentials.from_authorized_user_file(str(settings.token_file))
             if not credentials.has_scopes(SCOPES):
-                raise GoogleIntegrationError("Google permissions changed. Open /api/v1/google/connect in Orbit to reconnect.")
-            if not credentials.valid:
+                raise GoogleIntegrationError("Google permissions changed. Open /api/v1/google/connect in Orbit to reconnect.", code='needs_sign_in')
+            if not credentials.valid or force_refresh and credentials.refresh_token:
                 if not credentials.refresh_token:
-                    raise GoogleIntegrationError("Google sign-in is required. Open /api/v1/google/connect in Orbit to sign in.")
+                    raise GoogleIntegrationError("Google sign-in is required. Open /api/v1/google/connect in Orbit to sign in.", code='needs_sign_in')
                 credentials.refresh(partial(Request(), timeout=15))
                 save_credentials(credentials, settings.token_file)
             return credentials
         except GoogleIntegrationError:
             raise
         except FileNotFoundError:
-            raise GoogleIntegrationError("Google is not connected. Follow GOOGLE_SETUP.md, open /api/v1/google/connect in Orbit to sign in.") from None
-        except (GoogleAuthError, OSError, ValueError, json.JSONDecodeError):
-            raise GoogleIntegrationError("Google credentials could not be loaded or refreshed. Open /api/v1/google/connect in Orbit to reconnect.") from None
+            raise GoogleIntegrationError("Google is not connected. Follow GOOGLE_SETUP.md, open /api/v1/google/connect in Orbit to sign in.", code='needs_sign_in') from None
+        except TransportError:
+            raise GoogleIntegrationError("Could not reach Google to refresh credentials.", code='unavailable') from None
+        except GoogleAuthError as error:
+            if getattr(error, 'retryable', False):
+                raise GoogleIntegrationError("Google credential refresh is temporarily unavailable.", code='unavailable') from None
+            raise GoogleIntegrationError("Google credentials could not be loaded or refreshed. Open /api/v1/google/connect in Orbit to reconnect.", code='needs_sign_in') from None
+        except OSError:
+            raise GoogleIntegrationError("Google credential storage is unavailable. Check file permissions and the configured token path.", code='needs_setup') from None
+        except (ValueError, json.JSONDecodeError):
+            raise GoogleIntegrationError("Google credentials could not be loaded or refreshed. Open /api/v1/google/connect in Orbit to reconnect.", code='needs_sign_in') from None

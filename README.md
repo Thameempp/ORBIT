@@ -1,0 +1,47 @@
+# Orbit
+
+Your personal voice assistant and workspace for Gmail, Google Tasks, Calendar
+and phone reminders. The frontend uses the existing FastAPI API and reminder
+SQLite database; the voice worker handles LiveKit/Twilio calls.
+
+## Open the workspace
+
+Requires Node.js 22.12+ and the configured Python environment in `backend/.venv`.
+
+```sh
+npm --prefix frontend ci
+npm --prefix frontend run build
+cd backend
+.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8001
+```
+
+Open **http://127.0.0.1:8001**. Sign in using `ORBIT_API_TOKEN` from
+`backend/.env`. Use your existing Google connection, or visit Connections to
+connect Gmail, Tasks and Calendar. This is a single-owner workspace.
+
+For calling, also run the voice worker in a separate terminal:
+
+```sh
+cd backend
+.venv/bin/python -u -m voice.agent dev
+```
+
+The initial page is `/#/home`, with a centered blue voice sphere. Click it to
+start a browser voice conversation, allow microphone access, and click it again
+to end the session. Old `/#/voice` links map to home. The
+particle sphere responds to your actual microphone's volume and frequencies.
+Use the Workspace link to open your reminders, email and calendar.
+Phone calls are available separately on the Calls page.
+
+The API starts Google monitoring when `ORBIT_AUTOMATION_ENABLED=true`. You can
+pause automatic calls in the workspace header or Settings, and edit reminder times
+without changing the underlying Google task or event.
+
+- [Frontend development, features and testing](frontend/README.md)
+- [Google setup](backend/GOOGLE_SETUP.md)
+- [GitHub setup — read repositories, issues and pull requests](backend/GITHUB_SETUP.md)
+- [SIP setup](backend/SIP_SETUP.md)
+- [Automatic calls](backend/AUTOMATION.md)
+
+The workspace uses your real account. Starting a call, creating a reminder,
+sending mail or changing a task/event affects the connected services.

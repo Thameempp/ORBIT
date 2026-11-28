@@ -26,6 +26,7 @@ from voice.outbound import outbound_metadata, place_outbound_call
 from voice.transcription import attach_terminal_transcription
 from voice.google_tools import GOOGLE_INSTRUCTIONS, google_tools_for_call, google_tools_for_browser
 from voice.github_tools import GITHUB_INSTRUCTIONS, github_tools_for_browser
+from voice.connection_tools import CONNECTION_INSTRUCTIONS, connection_tools_for_browser
 from voice.discovery import DISCOVERY_INSTRUCTIONS
 from services.browser_voice import browser_metadata
 from voice.browser import prepare_browser_session, limit_browser_session
@@ -36,9 +37,10 @@ from services.conversation_retention import SessionMemory
 from voice.memory import MEMORY_INSTRUCTIONS, attach_saved_transcription, memory_tools, saved_chat_context
 from voice.opening import DEFAULT_GREETING, NOTIFICATION_GREETING, FRIENDLY_INSTRUCTIONS, DeferredOpening, ConversationGreeting, without_repeated_greeting
 from voice.ambience import attach_ambient_check_in
+from voice.interview import INTERVIEW_INSTRUCTIONS, InterviewCoach
 from voice.llm import create_voice_llm, voice_connection_options
 from voice.budget import HistoryBudget
-from voice.providers import create_voice_tts, provider_status, refresh_google_credentials
+from voice.providers import create_voice_tts, provider_status, refresh_google_credentials, refresh_tts_credentials
 from voice.speech import SpeechSettings, refresh_speech_credentials
 from voice.latency import attach_latency_logging
 from voice.ending import ENDING_INSTRUCTIONS, create_end_call_tools
@@ -65,7 +67,8 @@ class DefaultAgent(Agent):
                  on_ready=None, allow_end_call: bool = False, browser_mode: bool = False,
                  saved_tools: list | None = None, chat_ctx=None,
                  opening_mode: str = 'browser', returning: bool = False,
-                 greeting_store=None, conversation_id=None, github_tools: list | None = None) -> None:
+                 greeting_store=None, conversation_id=None, github_tools: list | None = None,
+                 connection_tools: list | None = None, interview_coach=None) -> None:
         self.greeting = greeting
         self.pickup_pause = pickup_pause
         self.on_ready = on_ready
@@ -76,8 +79,10 @@ class DefaultAgent(Agent):
         self.continuation = ResponseContinuation()
         self.opening = None
         self.user_has_spoken = False
+        self.interview = interview_coach
         google_tools = google_tools or []
-        tools = [*protect_duplicate_tools(google_tools), *(github_tools or []), *(saved_tools or []),
+        tools = [*protect_duplicate_tools(google_tools), *(github_tools or []), *protect_duplicate_tools(connection_tools or []), *(saved_tools or []),
+                 *protect_duplicate_tools(self.interview.tools() if self.interview else []),
                  self.continuation.resolve_response_continuation, *(create_end_call_tools() if allow_end_call else [])]
         super().__init__(
             tools=tools,
@@ -98,6 +103,8 @@ class DefaultAgent(Agent):
             + (" " + ENDING_INSTRUCTIONS if allow_end_call else "")
             + (" " + MEMORY_INSTRUCTIONS if saved_tools else "")
             + (' ' + GITHUB_INSTRUCTIONS if github_tools else ' GitHub is not connected in this session. Ask the user to connect GitHub in Connections before claiming access to their repositories.')
+            + (' ' + CONNECTION_INSTRUCTIONS if connection_tools else '')
+            + (' ' + INTERVIEW_INSTRUCTIONS if self.interview else '')
             + (" Google and reminder tool results appear in the activity panel beside the voice globe. "
                "When asked to show tasks, events or mail, use the matching tools so the panel updates. "
                "Give a brief spoken summary while the user reads the results. "
@@ -128,6 +135,8 @@ class DefaultAgent(Agent):
         greeting_rules, allow_welcome = self.greeting_policy.generation_policy(resuming=resuming)
         greeting_rules += " Explicitly requested greetings, quotations, drafts or self-introductions are allowed as content."
         context.items.insert(0, ChatMessage(role='system', content=[greeting_rules]))
+        if self.interview:
+            context.items.insert(0, ChatMessage(role='system', content=[self.interview.state_prompt()]))
         source = Agent.default.llm_node(self, context, [] if resuming else tools,
                                         ModelSettings(tool_choice='none') if resuming else model_settings)
         first_hello = (self.greeting_policy.generations == 1 and latest_user and
@@ -147,12 +156,16 @@ class DefaultAgent(Agent):
         self.continuation.harvest()
 
     async def on_exit(self):
+        if self.interview:
+            await self.interview.aclose()
         if self.opening:
             await self.opening.aclose()
         self.continuation.close()
 
     async def on_enter(self):
         self.continuation.attach(self.session)
+        if self.interview:
+            self.interview.attach(self.session)
         # on_enter may run again for the same agent. Never register another
         # opening/listener set or reset a conversation's greeting state.
         if self.greeting_policy.entered:
@@ -165,6 +178,13 @@ class DefaultAgent(Agent):
             self.opening.cancel()
         if self.on_ready:
             await self.on_ready()
+        if self.interview and self.interview.enabled:
+            async def begin_interview():
+                await asyncio.sleep(0.8)
+                if not self.user_has_spoken:
+                    await self.interview.begin_reply()
+            self.interview.spawn(begin_interview())
+            return
         self.opening.start(delay=0.8 if self.opening_mode == 'browser' else self.pickup_pause,
                            select_greeting=lambda: self.greeting_policy.opening(self.greeting, mode=self.opening_mode))
 
@@ -183,9 +203,10 @@ async def entrypoint(ctx: JobContext):
     # Captions/audio still use room transport; durable history remains local.
     ctx.init_recording({'audio': False, 'traces': False, 'logs': False, 'transcript': False})
     refresh_google_credentials()
+    refresh_tts_credentials()
+    from_file = refresh_speech_credentials()
     speech = SpeechSettings.from_env()
     if speech.uses_elevenlabs:
-        from_file = refresh_speech_credentials()
         logging.getLogger('orbit.voice').info('Speech credential source=%s', 'backend/.env' if from_file else 'environment')
     logging.getLogger("orbit.voice").info("Speech profile model=%s language=%s turn_detection=%s",
                                          speech.model, speech.language, "stt" if speech.native_turn_detection else "livekit")
@@ -281,6 +302,12 @@ async def entrypoint(ctx: JobContext):
             greeting_store=memory_store if browser else None,
             conversation_id=conversation_id,
             github_tools=github_tools_for_browser(activity=browser_activity_publisher(ctx.room, browser['participant_identity'], store=memory_store, session_id=browser['session_id'])) if browser else None,
+            connection_tools=connection_tools_for_browser(
+                activity=browser_activity_publisher(ctx.room, browser['participant_identity'], store=memory_store, session_id=browser['session_id']),
+                voice_error=lambda: memory_store.voice_error(browser['session_id'])) if browser else None,
+            interview_coach=InterviewCoach(enabled=browser.get('interview', False), room=ctx.room,
+                                           participant_identity=browser['participant_identity'],
+                                           endpointing={'min_delay': speech.min_delay, 'max_delay': speech.max_delay}) if browser else None,
         ),
         room=ctx.room,
         room_options=room_io.RoomOptions(

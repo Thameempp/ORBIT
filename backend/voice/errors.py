@@ -8,8 +8,16 @@ VOICE_ERROR_TOPIC = 'orbit.voice.error'
 
 
 def speech_failure(error):
-    if getattr(error, 'type', None) != 'stt_error' or getattr(error, 'recoverable', True):
+    kind = getattr(error, 'type', None)
+    if kind not in {'stt_error', 'tts_error'} or getattr(error, 'recoverable', True):
         return None
+    if kind == 'tts_error':
+        status = getattr(getattr(error, 'error', None), 'status_code', None)
+        if status in {402, 429}:
+            return {'code': 'tts_limit', 'message': 'Speech output was rejected by the provider’s billing or rate limit. Open Connections and use Fix connection to check recovery. Credit limits may need your action in the provider account.'}
+        if status in {401, 403}:
+            return {'code': 'tts_auth_error', 'message': 'Speech output could not authenticate. Check the TTS API key and permissions, then reconnect. You can use Fix connection in Connections to check recovery.'}
+        return {'code': 'tts_unavailable', 'message': 'Speech output is unavailable. Reconnect to Orbit, or use Fix connection in Connections to check recovery.'}
     reason = str(getattr(error, 'error', ''))
     if 'quota_exceeded' in reason:
         return {'code': 'stt_quota_exceeded',

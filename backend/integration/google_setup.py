@@ -37,7 +37,7 @@ async def check_connection(settings=None):
             if name == "gmail":
                 report["email_address"] = result.get("emailAddress")
         except GoogleIntegrationError as error:
-            checks[name] = {"connected": False, "error": str(error)}
+            checks[name] = {"connected": False, "error": str(error), "code": error.code}
     return {**report, "connected": all(x["connected"] for x in checks.values()), "services": checks}
 
 

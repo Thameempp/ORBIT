@@ -15,6 +15,7 @@ from routes.workspace import router as workspace_router
 from routes.voice import router as voice_router
 from routes.conversations import router as conversations_router
 from routes.github import router as github_router
+from routes.connections import router as connections_router
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 
@@ -50,6 +51,7 @@ app.include_router(workspace_router)
 app.include_router(voice_router)
 app.include_router(conversations_router)
 app.include_router(github_router)
+app.include_router(connections_router)
 
 frontend_dist = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 if frontend_dist.is_dir():

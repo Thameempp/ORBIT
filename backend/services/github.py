@@ -46,11 +46,11 @@ class GitHubService:
                                       headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json',
                                                'X-GitHub-Api-Version': '2022-11-28'})
             if response.status_code == 401:
-                raise GitHubError('GitHub authorization expired or was revoked. Reconnect GitHub.')
+                raise GitHubError('GitHub authorization expired or was revoked. Reconnect GitHub.', code='needs_sign_in')
             if response.status_code == 404:
-                raise GitHubError('GitHub resource is unavailable. Check the repository, selected installation and App read permissions.')
+                raise GitHubError('GitHub resource is unavailable. Check the repository, selected installation and App read permissions.', code='permissions')
             if response.status_code in {403, 429}:
-                raise GitHubError('GitHub access is restricted or rate limited. Check App permissions and try again later.')
+                raise GitHubError('GitHub access is restricted or rate limited. Check App permissions and try again later.', code='permissions' if response.status_code == 403 and not response.headers.get('retry-after') and response.headers.get('x-ratelimit-remaining') != '0' else 'rate_limited')
             if response.status_code != 200:
                 raise GitHubError('GitHub is unavailable. Try again later.')
             value = response.json()

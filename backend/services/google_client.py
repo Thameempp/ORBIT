@@ -59,11 +59,11 @@ class GoogleClient:
                 message += " The action's outcome is uncertain; check Google before retrying."
             raise GoogleIntegrationError(message) from None
         if response.status_code == 401:
-            raise GoogleIntegrationError("Google sign-in expired. Open /api/v1/google/connect in Orbit to reconnect.")
+            raise GoogleIntegrationError("Google sign-in expired. Open /api/v1/google/connect in Orbit to reconnect.", code='needs_sign_in')
         if response.status_code == 403:
-            raise GoogleIntegrationError(f"Google denied {service} access. Enable its API, check account permissions and reauthorize the required scopes.")
+            raise GoogleIntegrationError(f"Google denied {service} access. Enable its API, check account permissions and reauthorize the required scopes.", code='permissions')
         if response.status_code == 404:
-            raise GoogleIntegrationError("The requested Google resource was not found or is inaccessible.")
+            raise GoogleIntegrationError("The requested Google resource was not found or is inaccessible.", code='resource_unavailable')
         if response.status_code >= 400:
             raise GoogleIntegrationError(f"Google {service} returned HTTP {response.status_code}. Check the request in Google before retrying an action.")
         if response.status_code == 204:

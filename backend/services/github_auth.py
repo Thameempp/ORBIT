@@ -28,7 +28,9 @@ TOKEN_URL = 'https://github.com/login/oauth/access_token'
 
 
 class GitHubError(RuntimeError):
-    pass
+    def __init__(self, message, *, code='unavailable'):
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -50,13 +52,13 @@ class GitHubSettings:
             parts = urlsplit(result.redirect_uri)
             valid = parts.port != 0
         except ValueError:
-            raise GitHubError('Invalid GITHUB_OAUTH_REDIRECT_URI.') from None
+            raise GitHubError('Invalid GITHUB_OAUTH_REDIRECT_URI.', code='needs_setup') from None
         if (not valid or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment
                 or parts.path != CALLBACK_PATH or any(c.isspace() for c in result.redirect_uri)
                 or not (parts.scheme == 'https' or parts.scheme == 'http' and parts.hostname in {'localhost', '127.0.0.1', '::1'})):
-            raise GitHubError('GITHUB_OAUTH_REDIRECT_URI must use HTTPS (or localhost HTTP) and end in ' + CALLBACK_PATH)
+            raise GitHubError('GITHUB_OAUTH_REDIRECT_URI must use HTTPS (or localhost HTTP) and end in ' + CALLBACK_PATH, code='needs_setup')
         if result.app_slug and not re.fullmatch(r'[a-zA-Z0-9-]{1,100}', result.app_slug):
-            raise GitHubError('GITHUB_APP_SLUG must be the GitHub App URL slug.')
+            raise GitHubError('GITHUB_APP_SLUG must be the GitHub App URL slug.', code='needs_setup')
         return result
 
     @property
@@ -69,7 +71,7 @@ class GitHubSettings:
 
     def require_configured(self):
         if not self.configured:
-            raise GitHubError('Add GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET for a GitHub App to backend/.env. See GITHUB_SETUP.md.')
+            raise GitHubError('Add GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET for a GitHub App to backend/.env. See GITHUB_SETUP.md.', code='needs_setup')
 
 
 def token_request(settings, data, transport=None):
@@ -79,7 +81,8 @@ def token_request(settings, data, transport=None):
                                    data={'client_id': settings.client_id, 'client_secret': settings.client_secret, **data})
         payload = response.json()
         if response.status_code != 200 or not isinstance(payload, dict) or payload.get('error') or not str(payload.get('access_token', '')).startswith('ghu_'):
-            raise GitHubError('GitHub App authorization failed or expired. Connect GitHub again.')
+            raise GitHubError('GitHub App authorization failed or expired. Connect GitHub again.',
+                              code='unavailable' if response.status_code >= 500 or response.status_code == 429 else 'needs_sign_in')
         now = time.time()
         return {**payload, 'expires_at': now + int(payload['expires_in']) if payload.get('expires_in') else None,
                 'refresh_expires_at': now + int(payload['refresh_token_expires_in']) if payload.get('refresh_token_expires_in') else None,
@@ -134,7 +137,7 @@ class GitHubStore(Database):
         try:
             return json.loads(self.cipher.decrypt(value))
         except (InvalidToken, ValueError):
-            raise GitHubError('GitHub credentials could not be decrypted. Reconnect GitHub.') from None
+            raise GitHubError('GitHub credentials could not be decrypted. Reconnect GitHub.', code='needs_sign_in') from None
 
     def credentials(self):
         with self.connection() as db:
@@ -151,20 +154,21 @@ class GitHubStore(Database):
             db.execute('DELETE FROM github_credentials')
             db.execute('DELETE FROM github_oauth_state')
 
-    def access_token(self, settings, transport=None):
+    def access_token(self, settings, transport=None, *, force_refresh=False):
         settings.require_configured()
         # A rotating refresh token may be consumed only once across API/worker processes.
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT secret FROM github_credentials WHERE id=1').fetchone()
             if not row:
-                raise GitHubError('GitHub is not connected. Open Connections and connect GitHub.')
+                raise GitHubError('GitHub is not connected. Open Connections and connect GitHub.', code='needs_sign_in')
             value = self.open(row['secret'])
             if value.get('client_id') != settings.client_id:
-                raise GitHubError('The GitHub App changed. Reconnect GitHub.')
-            if value.get('expires_at') and value['expires_at'] <= time.time() + 60:
+                raise GitHubError('The GitHub App changed. Reconnect GitHub.', code='needs_sign_in')
+            if (value.get('expires_at') and value['expires_at'] <= time.time() + 60
+                    or force_refresh and value.get('refresh_token')):
                 if not value.get('refresh_token') or (value.get('refresh_expires_at') or 0) <= time.time():
-                    raise GitHubError('GitHub sign-in expired. Reconnect GitHub.')
+                    raise GitHubError('GitHub sign-in expired. Reconnect GitHub.', code='needs_sign_in')
                 refreshed = token_request(settings, {'grant_type': 'refresh_token', 'refresh_token': value['refresh_token']}, transport)
                 value = {**value, **refreshed}
                 db.execute('UPDATE github_credentials SET secret=? WHERE id=1', (self.seal(value),))

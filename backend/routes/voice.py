@@ -5,7 +5,7 @@ import sqlite3
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StrictBool
 
 from routes.calls import require_api_token
 from services.browser_voice import create_browser_session, end_browser_session
@@ -18,6 +18,7 @@ router = APIRouter(prefix="/api/v1/voice/sessions", tags=["Browser voice"], depe
 class VoiceInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     conversation_id: UUID | None = None
+    interview: StrictBool = False
 
 
 @router.post("", status_code=201)
@@ -28,7 +29,7 @@ async def create(payload: VoiceInput | None = None):
         if not status['configured']:
             raise ValueError('Direct voice providers are not configured. Add ' + ', '.join(status['missing_keys']) + ' to backend/.env.')
         identifier = payload.conversation_id.hex if payload and payload.conversation_id else None
-        return JSONResponse(create_browser_session(conversation_id=identifier), status_code=201, headers={"Cache-Control": "no-store"})
+        return JSONResponse(create_browser_session(conversation_id=identifier, interview=payload.interview if payload else False), status_code=201, headers={"Cache-Control": "no-store"})
     except ValueError as error:
         raise HTTPException(503, str(error)) from None
     except (OSError, sqlite3.Error):

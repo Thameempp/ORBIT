@@ -4,6 +4,19 @@ Your personal voice assistant and workspace for Gmail, Google Tasks, Calendar
 and phone reminders. The frontend uses the existing FastAPI API and reminder
 SQLite database; the voice worker handles LiveKit/Twilio calls.
 
+See [workflow.md](workflow.md) for the complete MVP workflow, architecture diagrams, and implementation order.
+
+## Features
+
+- **Voice assistant** — browser and phone voice conversations powered by LiveKit, Deepgram STT, and ElevenLabs TTS
+- **Gmail integration** — read emails, extract tasks, and send replies
+- **Google Tasks & Calendar** — create, update, and complete tasks and events
+- **Automated reminders** — scheduled phone calls for pending tasks
+- **LLM task extraction** — natural-language input converted into structured tasks
+- **Live particle sphere** — visual microphone feedback on the home page
+- **Single-owner workspace** — secured with a personal API token
+- **Automation mode** — optional Google monitoring with auto-call support
+
 ## Open the workspace
 
 Requires Node.js 22.12+ and the configured Python environment in `backend/.venv`.

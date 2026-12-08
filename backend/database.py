@@ -9,6 +9,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from config import BACKEND_DIR
+from services.postgres import connect, database_url
 
 
 def database_path() -> Path:
@@ -18,12 +19,18 @@ def database_path() -> Path:
 
 
 class Database:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, dsn=None):
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.dsn = database_url() if dsn is None else dsn
+        if not self.dsn:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
 
     @contextmanager
     def connection(self):
+        if self.dsn:
+            with connect(self.dsn) as db:
+                yield db
+            return
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")

@@ -4,11 +4,12 @@ import asyncio
 import json
 from uuid import uuid4
 
-from livekit.agents import function_tool
+from livekit.agents import RunContext, function_tool
 from livekit.agents.llm import find_function_tools
 from services.github import GitHubService
 from services.github_auth import GitHubError
 from services.search_matching import LABELS
+from voice.tool_filler import with_filler
 
 GITHUB_INSTRUCTIONS = (
     'GitHub tools are read-only; their presence does not prove that the account is connected. Use them for current repositories, issues, pull requests and text files. '
@@ -69,9 +70,11 @@ class GitHubVoiceTools:
             raise
 
     @function_tool
-    async def search_github_repositories(self, query: str, owner: str = '', installation_id: int = 0, include_similar: bool = True) -> dict:
+    async def search_github_repositories(self, query: str, owner: str = '', installation_id: int = 0, include_similar: bool = True, ctx: RunContext = None) -> dict:
         """Find an actual repository by name/topic, including partial names or spelling mistakes, across selected accounts and pages. E.g. practic can find practice-project. Return exact and close matches separately by match_type. Keep an explicit owner restriction. If search_complete is false, narrow by owner/installation; do not claim no repository exists. Set include_similar false only if the user asks for strict matching."""
-        return await self.run(lambda: self.service().search_repositories(query, owner=owner, installation_id=installation_id, include_similar=include_similar), title='Repository search · ' + query, action='search')
+        return await with_filler(ctx, lambda: self.run(
+            lambda: self.service().search_repositories(query, owner=owner, installation_id=installation_id, include_similar=include_similar),
+            title='Repository search · ' + query, action='search'))
 
     @function_tool
     async def list_github_repositories(self, installation_id: int = 0, page: int = 1) -> dict:

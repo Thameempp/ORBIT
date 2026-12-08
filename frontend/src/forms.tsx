@@ -94,6 +94,9 @@ export function ReminderForm({
   const [record, setRecord] = useState(item);
   const [title, setTitle] = useState(item?.title || "");
   const [notes, setNotes] = useState(item?.notes || "");
+  const [syncGoogle, setSyncGoogle] = useState(false);
+  const linkedTask = !!record?.source_reference?.task_id;
+  const linkedGoogle = linkedTask || !!record?.source_reference?.event_id;
   const [when, setWhen] = useState(
     inputTime(item?.remind_at || nowIn(zone).plus({ hours: 1 }).toISO()!, zone),
   );
@@ -126,24 +129,31 @@ export function ReminderForm({
           ? patch<Reminder>(`/reminders/${record.id}`, {
               ...payload,
               expected_revision: record.revision,
+              ...(syncGoogle ? { sync_google: true } : {}),
             })
           : post<Reminder>("/reminders", payload);
       }
       return post<Reminder>(`/reminders/${record!.id}/${action}`, {
         expected_revision: record!.revision,
         ...(action === "snooze" ? { minutes: 30 } : {}),
+        ...(syncGoogle &&
+        (action === "snooze" || (action === "complete" && linkedTask))
+          ? { sync_google: true }
+          : {}),
       });
     },
     onSuccess: (data, action) =>
       saved(
-        data.existing_call_may_continue
-          ? "New schedule saved. The current call may continue."
-          : {
-              save: record ? "Reminder updated." : "Reminder created.",
-              snooze: "Reminder moved to 30 minutes from now.",
-              complete: "Reminder completed.",
-              cancel: "Reminder canceled.",
-            }[action] || "Saved.",
+        data.google_sync === "pending"
+          ? "Saved in Orbit. Google sync is queued."
+          : data.existing_call_may_continue
+            ? "New schedule saved. The current call may continue."
+            : {
+                save: record ? "Reminder updated." : "Reminder created.",
+                snooze: "Reminder moved to 30 minutes from now.",
+                complete: "Reminder completed.",
+                cancel: "Reminder canceled.",
+              }[action] || "Saved.",
       ),
   });
   const submit = (event: FormEvent) => {
@@ -226,6 +236,31 @@ export function ReminderForm({
               onChange={(e) => setTitle(e.target.value)}
             />
           </Field>
+          {linkedGoogle && (
+            <>
+              <label className="form-note">
+                <input
+                  type="checkbox"
+                  checked={syncGoogle}
+                  onChange={(e) => setSyncGoogle(e.target.checked)}
+                />
+                {linkedTask
+                  ? " Also update the linked Google task"
+                  : " Also update the linked Google Calendar event"}
+              </label>
+              {record?.google_sync === "pending" && (
+                <p className="form-note">Google sync is queued.</p>
+              )}
+              {record?.google_sync === "failed" && (
+                <p className="form-note">
+                  Google sync failed. Check the linked item before retrying.
+                </p>
+              )}
+              {record?.google_sync === "synced" && (
+                <p className="form-note">Last edit synced to Google.</p>
+              )}
+            </>
+          )}
           <Field
             label="When"
             hint={`Your time zone: ${zone || "Asia/Kolkata"}`}

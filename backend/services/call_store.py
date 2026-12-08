@@ -6,6 +6,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from services.postgres import connect
 DEDUP_SECONDS = 600
 RETENTION_SECONDS = 86400
 TERMINAL_STATUSES = frozenset({"completed", "busy", "failed", "no-answer", "canceled"})
@@ -17,10 +18,16 @@ class DuplicateCallError(RuntimeError):
 
 
 class CallStore:
-    def __init__(self, path: Path):
-        self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
+    keep_request_keys = False
+
+    def __init__(self, path: Path, *, dsn=''):
+        self.path = Path(path)
+        self.dsn = dsn
+        if not dsn:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connection() as db:
+            if self.dsn:
+                db.execute('BEGIN IMMEDIATE')
             db.execute("""
                 CREATE TABLE IF NOT EXISTS call_requests (
                     request_id TEXT PRIMARY KEY,
@@ -42,6 +49,10 @@ class CallStore:
 
     @contextmanager
     def connection(self):
+        if self.dsn:
+            with connect(self.dsn) as db:
+                yield db
+            return
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
@@ -53,17 +64,16 @@ class CallStore:
     def active_request(self, db, recipient):
         return None
 
-    def reserve(self, request_id, recipient, payload, *, recipient_cooldown_seconds=DEDUP_SECONDS):
+    def reserve(self, request_id, recipient, payload, *, recipient_cooldown_seconds=DEDUP_SECONDS, on_reserved=None):
         if isinstance(recipient_cooldown_seconds, bool) or not isinstance(recipient_cooldown_seconds, int) or not 1 <= recipient_cooldown_seconds <= 86400:
             raise ValueError("Recipient cooldown must be between 1 and 86400 seconds.")
         now = time.time()
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             # Unknown requests never expire: a crash may follow API acceptance.
-            db.execute(
-                "DELETE FROM call_requests WHERE created < ? AND state IN ('accepted', 'rejected')",
-                (now - RETENTION_SECONDS,),
-            )
+            if not self.keep_request_keys:
+                db.execute("DELETE FROM call_requests WHERE created < ? AND state IN ('accepted', 'rejected')",
+                           (now - RETENTION_SECONDS,))
             db.execute("DELETE FROM call_status_events WHERE created < ?", (now - RETENTION_SECONDS,))
             row = db.execute(
                 "SELECT * FROM call_requests WHERE request_id = ?", (request_id,)
@@ -100,6 +110,8 @@ class CallStore:
                 "INSERT INTO call_requests VALUES (?, ?, ?, ?, 'pending', NULL, NULL)",
                 (request_id, recipient, payload, now),
             )
+            if on_reserved:
+                on_reserved(db, now)
             return None
 
     @staticmethod

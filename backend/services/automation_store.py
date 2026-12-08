@@ -11,9 +11,11 @@ from models import reminder_source_identity
 
 
 class AutomationStore(Database):
-    def __init__(self, path: Path):
-        super().__init__(path)
+    def __init__(self, path: Path, *, dsn=None):
+        super().__init__(path, dsn=dsn)
         with self.connection() as db:
+            if self.dsn:
+                db.execute('BEGIN IMMEDIATE')
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS automation_meta (
                     scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
@@ -34,12 +36,33 @@ class AutomationStore(Database):
                     id TEXT PRIMARY KEY, scope TEXT NOT NULL, state TEXT NOT NULL,
                     session_id TEXT, error TEXT, created REAL NOT NULL, updated REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS reminder_google_outbox (
+                    reminder_id TEXT NOT NULL, revision INTEGER NOT NULL, job TEXT NOT NULL,
+                    state TEXT NOT NULL, attempts INTEGER NOT NULL, available REAL NOT NULL, scope TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY(reminder_id,revision)
+                );
+                CREATE INDEX IF NOT EXISTS reminder_google_due ON reminder_google_outbox(state,available);
             """)
             # Upgrade the existing queue in place; never replace existing call history.
             db.execute("BEGIN IMMEDIATE")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(automation_notifications)")}
             if "revision" not in columns:
                 db.execute("ALTER TABLE automation_notifications ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+            if 'source_key' not in columns:
+                db.execute('ALTER TABLE automation_notifications ADD COLUMN source_key TEXT')
+                for row in db.execute('SELECT id,payload FROM automation_notifications').fetchall():
+                    identity = reminder_source_identity(json.loads(row['payload']))
+                    if identity:
+                        db.execute('UPDATE automation_notifications SET source_key=? WHERE id=?', (identity, row['id']))
+            db.execute('CREATE INDEX IF NOT EXISTS automation_link ON automation_notifications(scope,kind,source_key,state)')
+            batch_columns = {row['name'] for row in db.execute('PRAGMA table_info(automation_batches)')}
+            if 'recoverable' not in batch_columns:
+                db.execute('ALTER TABLE automation_batches ADD COLUMN recoverable INTEGER NOT NULL DEFAULT 0')
+            sync_columns = {row['name'] for row in db.execute('PRAGMA table_info(reminder_google_outbox)')}
+            if 'scope' not in sync_columns:
+                db.execute("ALTER TABLE reminder_google_outbox ADD COLUMN scope TEXT NOT NULL DEFAULT ''")
+                db.execute("UPDATE reminder_google_outbox SET scope=COALESCE((SELECT scope FROM automation_notifications "
+                           "WHERE id=reminder_google_outbox.reminder_id),'')")
             db.execute("""CREATE TABLE IF NOT EXISTS reminder_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 reminder_id TEXT NOT NULL REFERENCES automation_notifications(id),
@@ -50,7 +73,8 @@ class AutomationStore(Database):
             db.execute("""CREATE VIEW IF NOT EXISTS reminders AS
                 SELECT id,scope,kind AS source,payload,due AS remind_at,expires,state AS status,
                        revision,batch_id,created,updated FROM automation_notifications""")
-        os.chmod(path, 0o600)
+        if not self.dsn:
+            os.chmod(path, 0o600)
 
     def get(self, scope, key, default=None):
         with self.connection() as db:
@@ -74,9 +98,9 @@ class AutomationStore(Database):
                     return None
         payload = {**payload, "reminder_id": key}
         created = db.execute("""INSERT OR IGNORE INTO automation_notifications
-            (id,scope,kind,payload,due,expires,state,batch_id,created,updated)
-            VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?)""",
-            (key, scope, kind, json.dumps(payload), due, expires, now, now)).rowcount
+            (id,scope,kind,payload,due,expires,state,batch_id,created,updated,source_key)
+            VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?)""",
+            (key, scope, kind, json.dumps(payload), due, expires, now, now, identity)).rowcount
         if created:
             Database.audit(db, key, 1, "created", None, {"due": due, "state": "pending", "payload": payload}, now)
         return key
@@ -84,6 +108,54 @@ class AutomationStore(Database):
     def enqueue(self, scope, kind, item_id, payload, due, expires, now):
         with self.connection() as db:
             return self._enqueue(db, scope, kind, item_id, payload, due, expires, now)
+
+    def sync_source(self, scope, kind, item_id, payload, due, expires, now, *, create=True):
+        identity = reminder_source_identity(payload)
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            locking = ' FOR UPDATE' if self.dsn else ''
+            rows = db.execute('SELECT * FROM automation_notifications WHERE scope=? AND kind=? AND source_key=? '
+                              "ORDER BY CASE WHEN state='pending' THEN 0 ELSE 1 END,created DESC" + locking,
+                              (scope, kind, identity)).fetchall()
+            for row in rows:
+                old = json.loads(row['payload'])
+                if row['state'] != 'pending':
+                    if item_id is not None and old.get('source_schedule_key') == item_id:
+                        return
+                    continue
+                if old.get('google_sync') == 'pending':
+                    return
+                if due is None:
+                    db.execute("UPDATE automation_notifications SET state='canceled',revision=revision+1,updated=? WHERE id=?", (now, row['id']))
+                    self.audit(db, row['id'], row['revision'] + 1, 'google_removed', {'state': 'pending'}, {'state': 'canceled'}, now)
+                else:
+                    changes = {key: value for key, value in payload.items() if key not in old.get('local_fields', [])}
+                    updated = {**old, **changes, 'source_schedule_key': item_id}
+                    date_anchor = old.get('synced_local_date')
+                    remote_date = payload.get('due_date') or payload.get('start', {}).get('date')
+                    if date_anchor and remote_date and date_anchor != remote_date:
+                        updated.pop('synced_local_date', None)
+                        updated['schedule_overridden'] = False
+                    if updated.get('schedule_overridden'):
+                        due, expires = row['due'], row['expires']
+                    if updated != old or due != row['due'] or expires != row['expires']:
+                        db.execute('UPDATE automation_notifications SET payload=?,due=?,expires=?,revision=revision+1,updated=? WHERE id=?',
+                                   (json.dumps(updated), due, expires, now, row['id']))
+                        self.audit(db, row['id'], row['revision'] + 1, 'google_updated', {'due': row['due']}, {'due': due}, now)
+                return
+            if create and due is not None:
+                self._enqueue(db, scope, kind, item_id, {**payload, 'source_schedule_key': item_id}, due, expires, now)
+
+    def scheduled_links(self, scope):
+        with self.connection() as db:
+            rows = db.execute("SELECT kind,payload FROM automation_notifications WHERE scope=? AND state='pending' "
+                              "AND kind IN ('task_due','calendar_due')", (scope,)).fetchall()
+        return [(row['kind'], json.loads(row['payload'])) for row in rows]
+
+    def google_sync_due(self, now):
+        with self.connection() as db:
+            return db.execute("SELECT 1 FROM reminder_google_outbox WHERE state IN ('pending','running') AND available<=? LIMIT 1",
+                              (now,)).fetchone() is not None
 
     def observe_tasks(self, scope, source, records, now, *, notify_initial=False):
         """Baseline and new-item notifications commit together, including across restarts."""
@@ -99,7 +171,9 @@ class AutomationStore(Database):
     def pending(self, scope, now, limit=20):
         with self.connection() as db:
             db.execute("UPDATE automation_notifications SET state='expired', updated=? WHERE scope=? AND state='pending' AND expires<=?", (now, scope, now))
-            rows = db.execute("SELECT * FROM automation_notifications WHERE scope=? AND state='pending' AND due<=? AND expires>? ORDER BY due,created,id LIMIT ?",
+            rows = db.execute("SELECT * FROM automation_notifications n WHERE scope=? AND state='pending' AND due<=? AND expires>? "
+                              "AND NOT EXISTS (SELECT 1 FROM reminder_google_outbox o WHERE o.reminder_id=n.id AND o.state IN ('pending','running')) "
+                              "ORDER BY due,created,id LIMIT ?",
                               (scope, now, now, limit)).fetchall()
         return [{**dict(row), "payload": {**json.loads(row["payload"]), "reminder_id": row["id"], "reminder_revision": row["revision"]}} for row in rows]
 
@@ -112,13 +186,18 @@ class AutomationStore(Database):
             return None
         batch = "auto_" + uuid4().hex
         with self.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            for notification_id in notification_ids:
-                row = db.execute("SELECT state,scope,expires,due,revision FROM automation_notifications WHERE id=?", (notification_id,)).fetchone()
+            if not self.dsn:
+                db.execute("BEGIN IMMEDIATE")
+            locking = ' FOR UPDATE SKIP LOCKED' if self.dsn else ''
+            for notification_id in sorted(notification_ids):
+                row = db.execute("SELECT state,scope,expires,due,revision FROM automation_notifications n WHERE id=? "
+                                 "AND NOT EXISTS (SELECT 1 FROM reminder_google_outbox o WHERE o.reminder_id=n.id AND o.state IN ('pending','running'))" + locking,
+                                 (notification_id,)).fetchone()
                 if (not row or row["state"] != "pending" or row["scope"] != scope or row["expires"] <= now
                         or row["due"] > now or (expected_revisions is not None and row["revision"] != expected_revisions.get(notification_id))):
                     return None
-            db.execute("INSERT INTO automation_batches VALUES (?, ?, 'dispatching', NULL, NULL, ?, ?)", (batch, scope, now, now))
+            db.execute("INSERT INTO automation_batches (id,scope,state,created,updated,recoverable) VALUES (?, ?, 'dispatching', ?, ?, 1)",
+                       (batch, scope, now, now))
             for notification_id in notification_ids:
                 db.execute("UPDATE automation_notifications SET state='dispatching', batch_id=?, updated=? WHERE id=?", (batch, now, notification_id))
         return batch
@@ -144,7 +223,7 @@ class AutomationStore(Database):
 
     def active_batches(self, scope):
         with self.connection() as db:
-            return [dict(x) for x in db.execute("SELECT * FROM automation_batches WHERE scope=? AND state IN ('dispatched','active')", (scope,))]
+            return [dict(x) for x in db.execute("SELECT * FROM automation_batches WHERE scope=? AND state IN ('dispatching','dispatched','active','uncertain')", (scope,))]
 
     def summary(self):
         with self.connection() as db:

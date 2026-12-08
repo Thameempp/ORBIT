@@ -49,6 +49,7 @@ class SpeechSettings:
     min_silence: float = 0.4
     preemptive: bool = False
     use_keyterms: bool = False
+    profile: str = 'balanced'
 
     @property
     def uses_flux(self):
@@ -78,8 +79,12 @@ class SpeechSettings:
         language = os.getenv("LIVEKIT_STT_LANGUAGE", "").strip() or "en"
         if model.endswith("flux-general-en") and language != "en":
             raise ValueError("flux-general-en requires English. Choose a supported multilingual STT model for another language.")
-        minimum = number("LIVEKIT_ENDPOINT_MIN_DELAY", 0.0 if model.startswith(("deepgram/flux", "elevenlabs/")) else 0.25, 0, 3)
-        maximum = number("LIVEKIT_ENDPOINT_MAX_DELAY", 1.2, minimum, 10)
+        profile = os.getenv('ORBIT_TURN_PROFILE', 'balanced').strip().lower()
+        if profile not in {'balanced', 'fast', 'semantic'}:
+            raise ValueError('ORBIT_TURN_PROFILE must be balanced, fast or semantic.')
+        native = model.startswith(("deepgram/flux", "elevenlabs/"))
+        minimum = number("LIVEKIT_ENDPOINT_MIN_DELAY", .15 if profile == 'semantic' else 0 if native else .25, 0, 3)
+        maximum = number("LIVEKIT_ENDPOINT_MAX_DELAY", {'balanced': 1.2, 'fast': .75, 'semantic': 1.7}[profile], minimum, 10)
         timeout = number("LIVEKIT_STT_EOT_TIMEOUT_MS", 1000, 500, 10000)
         if not timeout.is_integer():
             raise ValueError("LIVEKIT_STT_EOT_TIMEOUT_MS must be an integer.")
@@ -93,8 +98,8 @@ class SpeechSettings:
                    number("LIVEKIT_BACKGROUND_AUDIO_VOLUME", 0, 0, 1),
                    number('ORBIT_VAD_THRESHOLD', 0.6, 0.1, 0.95),
                    number('ORBIT_VAD_MIN_SPEECH_SECONDS', 0.18, 0.05, 0.5),
-                   number('ORBIT_VAD_MIN_SILENCE_SECONDS', 0.4, 0.25, 2),
-                   flag('ORBIT_PREEMPTIVE_GENERATION'), flag('ORBIT_STT_USE_KEYTERMS'))
+                   number('ORBIT_VAD_MIN_SILENCE_SECONDS', .32 if profile == 'fast' else .4, 0.25, 2),
+                   flag('ORBIT_PREEMPTIVE_GENERATION', profile != 'balanced'), flag('ORBIT_STT_USE_KEYTERMS'), profile)
 
     def create_stt(self):
         direct_providers()
@@ -122,8 +127,13 @@ class SpeechSettings:
                             **({'keyterms': list(self.keyterms)} if self.use_keyterms else {}))
 
     def turn_handling(self):
+        detection = 'stt' if self.native_turn_detection else 'vad'
+        if self.profile == 'semantic':
+            from livekit.plugins.turn_detector.multilingual import MultilingualModel
+
+            detection = MultilingualModel()
         return TurnHandlingOptions(
-            turn_detection="stt" if self.native_turn_detection else 'vad',
+            turn_detection=detection,
             endpointing={"min_delay": self.min_delay, "max_delay": self.max_delay},
             # Explicit VAD mode prevents Cloud/dev defaults from enabling the
             # remote adaptive interruption model. Silero runs locally on CPU.

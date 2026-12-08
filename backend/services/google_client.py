@@ -1,6 +1,8 @@
 """Bounded async requests to the three supported Google APIs."""
 
 import asyncio
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from urllib.parse import quote
 
 import httpx
@@ -30,6 +32,16 @@ class GoogleClient:
     def __init__(self, settings: GoogleSettings | None = None):
         self.settings = settings or GoogleSettings.from_env()
         self._http = None
+        self._credential_snapshot = ContextVar('orbit_google_credentials', default=None)
+
+    @asynccontextmanager
+    async def snapshot(self):
+        credentials = await asyncio.to_thread(load_credentials, self.settings)
+        marker = self._credential_snapshot.set(credentials)
+        try:
+            yield
+        finally:
+            self._credential_snapshot.reset(marker)
 
     async def open(self):
         if self._http is None:
@@ -40,13 +52,13 @@ class GoogleClient:
             await self._http.aclose()
             self._http = None
 
-    async def request(self, service: str, method: str, path: str, *, params=None, body=None):
-        credentials = await asyncio.to_thread(load_credentials, self.settings)
+    async def request(self, service: str, method: str, path: str, *, params=None, body=None, headers=None):
+        credentials = self._credential_snapshot.get() or await asyncio.to_thread(load_credentials, self.settings)
         try:
             async def send(client):
                 return await client.request(
                     method, BASES[service] + path, params=params, json=body,
-                    headers={"Authorization": "Bearer " + credentials.token},
+                    headers={**(headers or {}), "Authorization": "Bearer " + credentials.token},
                 )
             if self._http is not None:
                 response = await send(self._http)
@@ -64,6 +76,8 @@ class GoogleClient:
             raise GoogleIntegrationError(f"Google denied {service} access. Enable its API, check account permissions and reauthorize the required scopes.", code='permissions')
         if response.status_code == 404:
             raise GoogleIntegrationError("The requested Google resource was not found or is inaccessible.", code='resource_unavailable')
+        if response.status_code == 412:
+            raise GoogleIntegrationError("The Google item changed during sync.", code='conflict')
         if response.status_code >= 400:
             raise GoogleIntegrationError(f"Google {service} returned HTTP {response.status_code}. Check the request in Google before retrying an action.")
         if response.status_code == 204:

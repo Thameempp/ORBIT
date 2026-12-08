@@ -1,14 +1,16 @@
 # Orbit
 
 Your personal voice assistant and workspace for Gmail, Google Tasks, Calendar
-and phone reminders. The frontend uses the existing FastAPI API and reminder
-SQLite database; the voice worker handles LiveKit/Twilio calls.
+and phone reminders. FastAPI serves the workspace, and the voice worker handles
+LiveKit/Twilio calls. A shared PostgreSQL database can run the reminder queue,
+outbound call ledger, and voice latency storage.
 
 See [workflow.md](workflow.md) for the complete MVP workflow, architecture diagrams, and implementation order.
+See [Orbit Voice and Reliability Guide](ORBIT_RELIABILITY_GUIDE.md) for latency profiles, call recovery, Google reminder sync, and the PostgreSQL migration.
 
 ## Features
 
-- **Voice assistant** — browser and phone voice conversations powered by LiveKit, Deepgram STT, and ElevenLabs TTS
+- **Voice assistant** — browser and phone voice with LiveKit, ElevenLabs speech recognition, Gemini, and Cartesia speech synthesis
 - **Gmail integration** — read emails, extract tasks, and send replies
 - **Google Tasks & Calendar** — create, update, and complete tasks and events
 - **Automated reminders** — scheduled phone calls for pending tasks
@@ -46,9 +48,9 @@ particle sphere responds to your actual microphone's volume and frequencies.
 Use the Workspace link to open your reminders, email and calendar.
 Phone calls are available separately on the Calls page.
 
-The API starts Google monitoring when `ORBIT_AUTOMATION_ENABLED=true`. You can
-pause automatic calls in the workspace header or Settings, and edit reminder times
-without changing the underlying Google task or event.
+The API starts automatic Google monitoring when `ORBIT_AUTOMATION_ENABLED=true`.
+Use `ORBIT_GOOGLE_REMINDER_SYNC_ENABLED=true` for sync without automatic calling.
+The reminder editor offers an explicit option to update the linked Google item.
 
 - [Frontend development, features and testing](frontend/README.md)
 - [Google setup](backend/GOOGLE_SETUP.md)

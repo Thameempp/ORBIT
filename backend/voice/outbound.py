@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from google.protobuf.duration_pb2 import Duration
@@ -51,18 +52,32 @@ async def place_outbound_call(ctx, metadata: dict) -> OutboundCall | None:
         return None
     identity = data["participant_identity"]
     dial_started = False
+    disconnected_at = None
+
+    async def close_phone_room():
+        try:
+            await ctx.api.room.delete_room(api.DeleteRoomRequest(room=ctx.room.name))
+        except Exception:
+            logger.warning('Failed SIP room cleanup session_id=%s', session_id)
+            return False
+        return True
 
     async def cleanup(*_):
         current = await asyncio.to_thread(store.session, session_id)
-        if current:
-            status = "completed" if current["status"] == "active" else "failed"
-            await asyncio.to_thread(store.update_session, session_id, status)
+        if current and current['status'] in {'active', 'dialing'}:
+            if disconnected_at or dial_started and await close_phone_room():
+                await asyncio.to_thread(store.provider_event, room=ctx.room.name, participant=identity,
+                                        status='ended', occurred_at=disconnected_at)
+            else:
+                await asyncio.to_thread(store.update_session, session_id, 'unknown' if dial_started else 'failed')
 
     ctx.add_shutdown_callback(cleanup)
 
     @ctx.room.on("participant_disconnected")
     def disconnected(participant):
+        nonlocal disconnected_at
         if participant.identity == identity:
+            disconnected_at = time.time()
             ctx.shutdown(reason="Telephone participant disconnected")
 
     try:
@@ -75,6 +90,7 @@ async def place_outbound_call(ctx, metadata: dict) -> OutboundCall | None:
         if not current or current["status"] != "dialing":
             return None
         dial_started = True
+        await asyncio.to_thread(store.update_session, session_id, dial_started_at=time.time())
         participant = await ctx.api.sip.create_sip_participant(
             api.CreateSIPParticipantRequest(
                 room_name=ctx.room.name,
@@ -89,23 +105,22 @@ async def place_outbound_call(ctx, metadata: dict) -> OutboundCall | None:
                 max_call_duration=Duration(seconds=data["max_call_seconds"]),
             ), timeout=data["ringing_seconds"] + 20,
         )
-        await asyncio.wait_for(ctx.wait_for_participant(identity=identity), timeout=10)
+        remote = await asyncio.wait_for(ctx.wait_for_participant(identity=identity), timeout=10)
+        attributes = getattr(remote, 'attributes', {})
+        carrier_id = attributes.get('sip.twilio.callSid') if isinstance(attributes, Mapping) else None
         await asyncio.to_thread(
             store.update_session, session_id, "active", sip_call_id=participant.sip_call_id,
             sip_participant_id=participant.participant_id, answered_at=time.time(),
+            **({'twilio_call_sid': carrier_id} if carrier_id else {}),
         )
         logger.info("Outbound telephone answered session_id=%s", session_id)
         return OutboundCall(session_id, identity, data["greeting"], tuple(data.get("reminder_context", [])))
     except BaseException as error:
-        await asyncio.to_thread(store.update_session, session_id, "failed", error=(
+        gone = dial_started and await close_phone_room()
+        await asyncio.to_thread(store.update_session, session_id, "unknown" if dial_started and not gone else "failed", error=(
             "SIP dial failed; check LiveKit Telephony and carrier SIP logs." if dial_started
             else "Worker preflight failed; check recipient verification and SIP configuration."
         ))
-        if dial_started:
-            try:
-                await ctx.api.room.delete_room(api.DeleteRoomRequest(room=ctx.room.name))
-            except Exception:
-                logger.warning("Failed SIP room cleanup session_id=%s", session_id)
         logger.warning("Outbound worker failed session_id=%s stage=%s", session_id, "dial" if dial_started else "preflight")
         if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
             raise

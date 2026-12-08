@@ -1,0 +1,10 @@
+FROM python:3.13-slim
+WORKDIR /orbit/backend
+COPY backend/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY backend/config.py backend/database.py backend/models.py backend/schemas.py ./
+COPY backend/services ./services
+COPY backend/integration ./integration
+COPY backend/voice ./voice
+RUN ORBIT_TURN_PROFILE=semantic python -m voice.agent download-files
+CMD ["python", "-u", "-m", "voice.agent", "start"]

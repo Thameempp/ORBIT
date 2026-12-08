@@ -9,6 +9,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, time as day_time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -18,6 +19,7 @@ from dotenv import load_dotenv
 from config import BACKEND_DIR
 from services.automation_store import AutomationStore
 from services.call_store import DuplicateCallError
+from services.call_reconciliation import reconcile_call
 from services.gmail import GmailService
 from services.google_auth import GoogleIntegrationError, GoogleSettings
 from services.google_calendar import GoogleCalendarService
@@ -26,7 +28,10 @@ from services.google_tasks import GoogleTasksService
 from services.outbound_store import OutboundStore
 from services.phone_verification import PhoneVerificationError, UnverifiedRecipientError
 from services.sip_calls import initiate_sip_call
+from services.sip_calls import outbound_request_id
 from services.sip_config import SIPSettings
+from services.postgres import database_url
+from services.reminder_google_sync import drain as drain_google_sync, source_route
 
 logger = logging.getLogger("uvicorn.error.orbit.automation")
 
@@ -125,6 +130,7 @@ class AutomationMonitor:
         local = now.astimezone(ZoneInfo(self.google.timezone))
         initialized = self.store.get(self.scope, "tasks_initialized", False)
         lists = await self.pages(lambda token: self.tasks.list_task_lists(20, token), "task_lists")
+        seen = set()
         for task_list in lists:
             list_id = task_list["id"]
             items = await self.pages(lambda token: self.tasks.list_tasks(list_id, 20, True, token), "tasks")
@@ -134,18 +140,26 @@ class AutomationMonitor:
                 payload = {"kind": "new_task", "task_id": task["id"], "task_list_id": list_id,
                            "title": task.get("title", "")[:200]}
                 records.append((task["id"], payload if pending else None))
-                if not pending or not task.get("due"):
-                    continue
-                due_date = date.fromisoformat(task["due"][:10])
-                if due_date > local.date() or local.hour < self.settings.task_reminder_hour:
-                    continue
-                expires = datetime.combine(local.date() + timedelta(days=1), day_time(), tzinfo=local.tzinfo)
-                key = json.dumps([list_id, task["id"], due_date.isoformat(), local.date().isoformat()])
-                self.store.enqueue(self.scope, "task_due", key, {
-                    **payload, "kind": "task_due", "due_date": due_date.isoformat(), "reminder_date": local.date().isoformat(),
-                }, timestamp, expires.timestamp(), timestamp)
+                seen.add((list_id, task['id']))
+                self.sync_task(task, payload, local, create=True)
             self.store.observe_tasks(self.scope, "tasks:" + list_id, records, timestamp, notify_initial=initialized)
         self.store.set(self.scope, "tasks_initialized", True)
+        await self.refresh_unseen('task_due', seen, now)
+
+    def sync_task(self, task, payload, local, *, create):
+        payload = {**payload, 'kind': 'task_due'}
+        if task.get('deleted') or task.get('status') != 'needsAction' or not task.get('due'):
+            self.store.sync_source(self.scope, 'task_due', None, payload, None, None, local.timestamp(), create=False)
+            return
+        due_date = date.fromisoformat(task['due'][:10])
+        reminder_date = max(due_date, local.date())
+        due = datetime.combine(reminder_date, day_time(self.settings.task_reminder_hour), tzinfo=local.tzinfo)
+        expires = datetime.combine(reminder_date + timedelta(days=1), day_time(), tzinfo=local.tzinfo)
+        key = json.dumps([payload['task_list_id'], payload['task_id'], due_date.isoformat(), reminder_date.isoformat()])
+        self.store.sync_source(self.scope, 'task_due', key,
+                               {**payload, 'title': (task.get('title') or '')[:200], 'notes': (task.get('notes') or '')[:8192],
+                                'due_date': due_date.isoformat(), 'reminder_date': reminder_date.isoformat()},
+                               due.timestamp(), expires.timestamp(), local.timestamp(), create=create and due_date <= local.date())
 
     def event_alarm(self, event):
         start = event.get("start", {})
@@ -163,17 +177,46 @@ class AutomationMonitor:
 
     async def poll_calendar(self, now):
         events = await self.pages(lambda token: self.calendar.list_events(now, now + timedelta(days=1), 20, token), "events")
+        seen = set()
         for event in events:
-            if event.get("status") == "cancelled":
+            seen.add((self.google.calendar_id, event['id']))
+            self.sync_event(event, {'event_id': event['id'], 'calendar_id': self.google.calendar_id}, now, create=True)
+        await self.refresh_unseen('calendar_due', seen, now)
+
+    def sync_event(self, event, payload, now, *, create):
+        payload = {**payload, 'kind': 'calendar_due'}
+        if event.get('status') == 'cancelled' or not event.get('start') or not event.get('end'):
+            self.store.sync_source(self.scope, 'calendar_due', None, payload, None, None, now.timestamp(), create=False)
+            return
+        alarm, expires = self.event_alarm(event)
+        start = event['start']
+        key = json.dumps([payload['calendar_id'], payload['event_id'], start], sort_keys=True)
+        self.store.sync_source(self.scope, 'calendar_due', key,
+                               {**payload, 'title': (event.get('summary') or '')[:200], 'notes': (event.get('description') or '')[:8192],
+                                'start': start, 'calendar_lead_minutes': self.settings.calendar_lead_minutes if 'dateTime' in start else 0},
+                               alarm.timestamp(), expires.timestamp(), now.timestamp(), create=create and now < expires)
+
+    async def refresh_unseen(self, kind, seen, now):
+        for source_kind, payload in self.store.scheduled_links(self.scope):
+            if source_kind != kind or payload.get('google_sync') == 'pending':
                 continue
-            alarm, expires = self.event_alarm(event)
-            if alarm <= now < expires:
-                start = event["start"]
-                key = json.dumps([self.google.calendar_id, event["id"], start], sort_keys=True)
-                self.store.enqueue(self.scope, "calendar_due", key, {
-                    "kind": "calendar_due", "event_id": event["id"], "calendar_id": self.google.calendar_id,
-                    "summary": event.get("summary", "")[:200], "start": start,
-                }, alarm.timestamp(), expires.timestamp(), now.timestamp())
+            identifiers = ('task_list_id', 'task_id') if kind == 'task_due' else ('calendar_id', 'event_id')
+            identity = tuple(payload.get(key) for key in identifiers)
+            if not all(identity) or identity in seen:
+                continue
+            source = dict(zip(identifiers, identity))
+            service, route = source_route(source)
+            try:
+                value = await self.client.request(service, 'GET', route)
+            except GoogleIntegrationError as error:
+                if error.code != 'resource_unavailable':
+                    raise
+                self.store.sync_source(self.scope, kind, None, source, None, None, now.timestamp(), create=False)
+                continue
+            if kind == 'task_due':
+                self.sync_task(value, source, now.astimezone(ZoneInfo(self.google.timezone)), create=False)
+            else:
+                self.sync_event(value, source, now, create=False)
 
     async def still_relevant(self, item, now):
         data, kind = item["payload"], item["kind"]
@@ -189,8 +232,11 @@ class AutomationMonitor:
                 if value.get("status") != "needsAction" or value.get("deleted"):
                     return False
                 if kind == "task_due" and not data.get("schedule_overridden"):
-                    return (value.get("due", "")[:10] == data["due_date"] and
-                            now.astimezone(ZoneInfo(self.google.timezone)).date().isoformat() == data["reminder_date"])
+                    local = now.astimezone(ZoneInfo(self.google.timezone))
+                    if value.get('due', '')[:10] != data['due_date']:
+                        self.sync_task(value, {key: data[key] for key in ('task_id', 'task_list_id')}, local, create=False)
+                        return None
+                    return local.date().isoformat() == data['reminder_date']
                 return True
             value = await self.client.request("calendar", "GET", "/calendars/" + resource_id(data["calendar_id"]) + "/events/" + resource_id(data["event_id"]))
             if value.get("status") == "cancelled":
@@ -198,7 +244,10 @@ class AutomationMonitor:
             if data.get("schedule_overridden"):
                 return True
             if value.get("start") != data["start"]:
-                return False
+                if not value.get('end'):
+                    return False
+                self.sync_event(value, {key: data[key] for key in ('event_id', 'calendar_id')}, now, create=False)
+                return None
             alarm, expires = self.event_alarm(value)
             return alarm <= now < expires
         except GoogleIntegrationError as error:
@@ -225,18 +274,39 @@ class AutomationMonitor:
     def reconcile(self, now):
         batches = self.store.active_batches(self.scope)
         if not batches:
+            if self.store.get(self.scope, 'dispatch_uncertain', False):
+                self.store.set(self.scope, 'dispatch_uncertain', False)
             return
-        calls = OutboundStore(SIPSettings.from_env().state_db)
+        settings = SIPSettings.from_env()
+        calls = OutboundStore(settings.state_db)
+        unresolved = False
         for batch in batches:
-            session = calls.session(batch["session_id"]) if batch["session_id"] else None
+            session = calls.session(batch['session_id']) if batch['session_id'] else calls.by_request(outbound_request_id(settings, batch['id']))
             if not session:
-                self.store.finish_batch(batch["id"], "uncertain", now.timestamp(), error="Saved call session is missing; inspect call logs.")
-                self.store.set(self.scope, "dispatch_uncertain", True)
-            elif session["status"] in {"active", "completed", "failed", "unknown"}:
-                state = "uncertain" if session["status"] == "unknown" else session["status"]
-                self.store.finish_batch(batch["id"], state, now.timestamp(), error=session.get("error"))
-                if state == "uncertain":
-                    self.store.set(self.scope, "dispatch_uncertain", True)
+                if batch['recoverable'] and now.timestamp() - batch['created'] >= 150:
+                    self.store.finish_batch(batch['id'], 'failed', now.timestamp(), error='Dispatch stopped before reserving a call.')
+                else:
+                    unresolved = True
+                continue
+            state = {'connecting': 'dispatched', 'dialing': 'dispatched', 'unknown': 'uncertain'}.get(session['status'], session['status'])
+            unresolved |= state == 'uncertain'
+            session_id = session.get('session_id') or batch['session_id']
+            if batch['state'] != state or batch['session_id'] != session_id:
+                self.store.finish_batch(batch['id'], state, now.timestamp(), session_id=session_id, error=session.get('error'))
+        self.store.set(self.scope, 'dispatch_uncertain', unresolved)
+
+    async def reconcile_provider(self):
+        try:
+            settings = SIPSettings.from_env()
+        except ValueError:
+            return
+        store = await asyncio.to_thread(OutboundStore, settings.state_db)
+        sessions = await asyncio.to_thread(store.unresolved)
+        for session in sessions:
+            try:
+                await reconcile_call(store, settings, session)
+            except Exception:
+                logger.warning('Could not check SIP provider status session_id=%s', session['session_id'])
 
     @staticmethod
     def greeting(items):
@@ -254,11 +324,12 @@ class AutomationMonitor:
             return {"dispatch": "waiting", "reason": blocked}
         selected = []
         for item in items:
-            if await self.still_relevant(item, now):
+            relevant = await self.still_relevant(item, now)
+            if relevant:
                 selected.append(item)
                 if len(selected) >= self.settings.batch_size:
                     break
-            else:
+            elif relevant is False:
                 self.store.cancel(item["id"], now.timestamp())
         # The switch may change while Google relevance checks are awaiting I/O.
         if self.store.get("runtime", "paused", False):
@@ -303,46 +374,73 @@ class AutomationMonitor:
 
     async def tick(self, now=None):
         now = now or datetime.now(timezone.utc)
-        if not self.settings.enabled:
-            self.report("disabled", now.timestamp())
+        sync_only = os.getenv('ORBIT_GOOGLE_REMINDER_SYNC_ENABLED', '').lower() == 'true'
+        if not (self.settings.enabled or sync_only):
+            self.report('disabled', now.timestamp())
             return
-        if self.store.get("runtime", "paused", False):
-            self.report("paused", now.timestamp())
+        await self.reconcile_provider()
+        paused = self.store.get('runtime', 'paused', False)
+        if paused and not sync_only and not self.store.google_sync_due(now.timestamp()):
+            self.report('paused', now.timestamp())
             return
-        if not self.google.owner_phone:
+        if not self.google.owner_phone and not sync_only:
             self.report("waiting_for_owner_number", now.timestamp())
             return
-        local_result = await self.dispatch_local(now)
+        may_call = self.settings.enabled and not paused and bool(self.google.owner_phone)
+        local_result = await self.dispatch_local(now) if may_call else {'dispatch': 'paused' if paused else 'disabled'}
         if not self.google.token_file.is_file():
+            if paused:
+                self.report('paused', now.timestamp())
+                return
             self.report("waiting_for_google", now.timestamp(), google_reason="Follow GOOGLE_SETUP.md and open /api/v1/google/connect in Orbit.",
                         local_reminders_enabled=True, **local_result)
             return
+        account = self.client.snapshot() if isinstance(self.client, GoogleClient) else nullcontext()
+        async with account:
+            await self.tick_google(now, local_result, may_call=may_call, poll=not paused or sync_only)
+
+    async def tick_google(self, now, local_result, *, may_call, poll):
         profile = await self.client.request("gmail", "GET", "/profile")
         if not profile.get("emailAddress"):
             raise GoogleIntegrationError("Google account identity could not be confirmed.")
         self.scope = hashlib.sha256(json.dumps([
             profile["emailAddress"], self.google.owner_phone, self.google.calendar_id, self.settings.email_query,
         ]).encode()).hexdigest()
+        await drain_google_sync(self.store, self.client, self.settings.calendar_lead_minutes, self.scope)
         # Recovery may have retained an uncertain batch from a crashed process.
         with self.store.connection() as db:
             uncertain = db.execute("SELECT 1 FROM automation_batches WHERE scope=? AND state='uncertain' LIMIT 1", (self.scope,)).fetchone()
         if uncertain:
             self.store.set(self.scope, "dispatch_uncertain", True)
         self.reconcile(now)
+        if not poll:
+            self.report('paused', now.timestamp(), **local_result)
+            return
         errors = {}
         async def poll_source(name, poll):
             try:
                 await poll(now)
             except (GoogleIntegrationError, ValueError) as error:
                 errors[name] = str(error)
-        await asyncio.gather(*(poll_source(name, poll) for name, poll in (
-            ("gmail", self.poll_email), ("tasks", self.poll_tasks), ("calendar", self.poll_calendar),
-        )))
+        sources = [('tasks', self.poll_tasks), ('calendar', self.poll_calendar)]
+        if may_call:
+            sources.append(('gmail', self.poll_email))
+        await asyncio.gather(*(poll_source(name, poll) for name, poll in sources))
         # Revalidate each queued item even if another source failed this poll.
-        result = await self.dispatch(now)
-        self.report("monitoring", now.timestamp(), source_errors=errors, local_dispatch=local_result, **result)
+        result = await self.dispatch(now) if may_call else local_result
+        self.report('monitoring' if may_call else 'syncing', now.timestamp(), source_errors=errors, local_dispatch=local_result, **result)
 
     async def run(self):
+        if self.store.dsn:
+            # Each replica can pick up a poll tick after the previous lease ends.
+            return await self.poll_loop(shared=True)
+        with self.local_monitor() as claimed:
+            if claimed:
+                self.store.recover(time.time())
+                await self.poll_loop()
+
+    @contextmanager
+    def local_monitor(self):
         lock_path = self.settings.state_db.with_suffix(".lock")
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         with open(lock_path, "a+") as lock:
@@ -351,38 +449,49 @@ class AutomationMonitor:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 logger.info("Another Orbit process already runs the automation monitor.")
+                yield False
                 return
-            self.store.recover(time.time())
-            logger.info("Orbit automatic Google notifications enabled; polling every %d seconds.", self.settings.poll_seconds)
-            last_error = None
             try:
-                if isinstance(self.client, GoogleClient):
-                    await self.client.open()
-                while True:
-                    started = time.monotonic()
-                    try:
-                        await self.tick()
-                        last_error = None
-                    except Exception as error:
-                        message = str(error) if isinstance(error, (GoogleIntegrationError, ValueError)) else "Automation error; inspect local logs. No automatic retry of uncertain calls."
-                        self.report("error", time.time(), reason=message)
-                        if message != last_error:
-                            logger.warning("Orbit automation: %s", message)
-                        last_error = message
-                    await asyncio.sleep(max(0.1, self.settings.poll_seconds - (time.monotonic() - started)))
+                yield True
             finally:
-                if isinstance(self.client, GoogleClient):
-                    await self.client.aclose()
-                self.report("stopped", time.time())
                 fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+    async def poll_loop(self, *, shared=False):
+        last_error = None
+        try:
+            if isinstance(self.client, GoogleClient):
+                await self.client.open()
+            while True:
+                started = time.monotonic()
+                try:
+                    if shared:
+                        with self.store.connection() as db:
+                            if db.execute('SELECT pg_try_advisory_xact_lock(724061, 2)').fetchone()[0]:
+                                await self.tick()
+                    else:
+                        await self.tick()
+                    last_error = None
+                except Exception as error:
+                    message = str(error) if isinstance(error, (GoogleIntegrationError, ValueError)) else 'Automation error; inspect logs.'
+                    self.report('error', time.time(), reason=message)
+                    if message != last_error:
+                        logger.exception('Orbit automation: %s', message)
+                    last_error = message
+                await asyncio.sleep(max(0.1, self.settings.poll_seconds - (time.monotonic() - started)))
+        finally:
+            if isinstance(self.client, GoogleClient):
+                await self.client.aclose()
+            if not shared:
+                self.report('stopped', time.time())
 
 
 def automation_status():
     settings = AutomationSettings.from_env()
     google = GoogleSettings.from_env()
-    saved = AutomationStore(settings.state_db).summary() if settings.state_db.exists() else {}
+    store = AutomationStore(settings.state_db) if database_url() or settings.state_db.exists() else None
+    saved = store.summary() if store else {}
     heartbeat = saved.get("monitor", {}).get("heartbeat", 0)
-    paused = AutomationStore(settings.state_db).get("runtime", "paused", False) if settings.state_db.exists() else False
+    paused = store.get("runtime", "paused", False) if store else False
     return {"enabled": settings.enabled, "paused": paused, "google_authorized": google.token_file.is_file(),
             "owner_phone_configured": bool(google.owner_phone), "poll_seconds": settings.poll_seconds,
             "calendar_reminder_minutes": settings.calendar_lead_minutes, "task_reminder_hour": settings.task_reminder_hour,

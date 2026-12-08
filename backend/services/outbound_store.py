@@ -4,14 +4,19 @@ import json
 import time
 
 from services.call_store import CallStore
+from services.postgres import database_url
 
 TERMINAL = {"completed", "failed", "unknown"}
 
 
 class OutboundStore(CallStore):
-    def __init__(self, path):
-        super().__init__(path)
+    keep_request_keys = True
+
+    def __init__(self, path, *, dsn=None):
+        super().__init__(path, dsn=database_url() if dsn is None else dsn)
         with self.connection() as db:
+            if self.dsn:
+                db.execute('BEGIN IMMEDIATE')
             db.execute("""
                 CREATE TABLE IF NOT EXISTS outbound_sessions (
                     session_id TEXT PRIMARY KEY,
@@ -23,6 +28,8 @@ class OutboundStore(CallStore):
                     updated REAL NOT NULL
                 )
             """)
+            db.execute('CREATE INDEX IF NOT EXISTS outbound_room ON outbound_sessions(room_name)')
+            db.execute('CREATE INDEX IF NOT EXISTS outbound_request ON outbound_sessions(request_id)')
 
     def active_request(self, db, recipient):
         # Called inside reserve's transaction, across API/monitor processes.
@@ -32,16 +39,87 @@ class OutboundStore(CallStore):
             ORDER BY s.created DESC LIMIT 1""", (recipient, time.time() - 120)).fetchone()
 
     def create_session(self, session_id, request_id, data):
-        now = time.time()
         with self.connection() as db:
-            db.execute(
-                "DELETE FROM outbound_sessions WHERE updated < ? AND status IN ('completed', 'failed')",
-                (now - 86400,),
-            )
-            db.execute(
-                "INSERT INTO outbound_sessions VALUES (?, ?, ?, 'connecting', ?, ?, ?)",
-                (session_id, request_id, data["room_name"], json.dumps(data), now, now),
-            )
+            self._create_session(db, session_id, request_id, data, time.time())
+
+    @staticmethod
+    def _create_session(db, session_id, request_id, data, now):
+        db.execute("DELETE FROM outbound_sessions WHERE updated < ? AND status IN ('completed', 'failed')", (now - 86400,))
+        db.execute("INSERT INTO outbound_sessions VALUES (?, ?, ?, 'connecting', ?, ?, ?)",
+                   (session_id, request_id, data['room_name'], json.dumps(data), now, now))
+
+    def reserve_session(self, session_id, request_id, recipient, payload, data, *, batch_id=None, **options):
+        def create(db, now):
+            if self.dsn and batch_id:
+                batch = db.execute('SELECT state FROM automation_batches WHERE id=? FOR UPDATE', (batch_id,)).fetchone()
+                if batch is None or batch['state'] != 'dispatching':
+                    raise ValueError('This automation batch is no longer eligible to dial.')
+            self._create_session(db, session_id, request_id, data, now)
+        return self.reserve(request_id, recipient, payload, **options,
+                            on_reserved=create)
+
+    def by_request(self, request_id):
+        with self.connection() as db:
+            row = db.execute('SELECT session_id FROM outbound_sessions WHERE request_id=?', (request_id,)).fetchone()
+        return self.session(row[0]) if row else None
+
+    def unresolved(self, limit=20):
+        with self.connection() as db:
+            rows = db.execute("SELECT session_id FROM outbound_sessions WHERE status IN ('connecting','dialing','active','unknown') "
+                              'ORDER BY updated LIMIT ?', (limit,)).fetchall()
+        return [session for row in rows if (session := self.session(row[0]))]
+
+    def provider_event(self, *, room=None, participant=None, carrier_sid=None, status=None,
+                       occurred_at=None, answered=False, sip_call_id=None):
+        """Apply independently authenticated evidence, including after a worker crash."""
+        if not room and not carrier_sid:
+            return
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if room:
+                rows = db.execute('SELECT * FROM outbound_sessions WHERE room_name=?', (room,)).fetchall()
+            else:
+                rows = db.execute('SELECT * FROM outbound_sessions WHERE data LIKE ?', ('%'+carrier_sid+'%',)).fetchall()
+            for row in rows:
+                data = json.loads(row['data'])
+                if participant and participant != data.get('participant_identity'):
+                    continue
+                if not room and carrier_sid != data.get('twilio_call_sid'):
+                    continue
+                if carrier_sid and data.get('twilio_call_sid') not in (None, carrier_sid):
+                    continue
+                self._apply_provider_event(db, row, data, carrier_sid=carrier_sid, status=status, occurred_at=occurred_at,
+                                           answered=answered, sip_call_id=sip_call_id)
+
+    @staticmethod
+    def _apply_provider_event(db, row, data, *, carrier_sid, status, occurred_at, answered, sip_call_id):
+        timestamp = occurred_at or time.time()
+        if timestamp + 1 < row['created']:
+            return
+        if carrier_sid:
+            data['twilio_call_sid'] = carrier_sid
+        if sip_call_id:
+            data['sip_call_id'] = sip_call_id
+        if (answered or status == 'active') and not data.get('answered_at'):
+            data['answered_at'] = timestamp
+        current = row['status']
+        if status == 'ended':
+            status = 'completed' if data.get('answered_at') else 'failed'
+        if current == 'completed' or current == 'failed' and status not in ('completed',):
+            status = current
+        if status == 'dialing' and current == 'active':
+            status = current
+        status = status or current
+        data['provider_event_at'] = max(timestamp, data.get('provider_event_at', 0))
+        if status in ('active', 'completed'):
+            data.pop('error', None)
+        db.execute('UPDATE outbound_sessions SET status=?,data=?,updated=? WHERE session_id=?',
+                   (status, json.dumps(data), time.time(), row['session_id']))
+        if status in ('active', 'completed', 'failed'):
+            result = session_response({**data, 'session_id': row['session_id'], 'status': status,
+                                       'created_at': row['created'], 'updated_at': time.time()})
+            db.execute("UPDATE call_requests SET state='accepted',result=? WHERE request_id=? AND state IN ('pending','unknown')",
+                       (json.dumps({'success': True, 'mode': 'livekit_sip', **result}), row['request_id']))
 
     def session(self, session_id):
         with self.connection() as db:
@@ -58,6 +136,8 @@ class OutboundStore(CallStore):
                 db.execute("UPDATE outbound_sessions SET status = ?, data = ?, updated = ? "
                            "WHERE session_id = ? AND status = 'connecting'",
                            (status, json.dumps(data), updated, session_id))
+                db.execute("UPDATE call_requests SET state='rejected' WHERE request_id=? AND state IN ('pending','unknown')",
+                           (row['request_id'],))
             return {**data, "session_id": session_id, "request_id": row["request_id"],
                     "status": status, "created_at": row["created"], "updated_at": updated}
 
@@ -105,6 +185,13 @@ class OutboundStore(CallStore):
             next_status = row["status"] if row["status"] in TERMINAL else (status or row["status"])
             db.execute("UPDATE outbound_sessions SET status = ?, data = ?, updated = ? WHERE session_id = ?",
                        (next_status, json.dumps(data), time.time(), session_id))
+
+    def dispatch_failed(self, session_id, request_id):
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute("UPDATE call_requests SET state='unknown' WHERE request_id=? AND state='pending'", (request_id,))
+            return bool(db.execute("UPDATE outbound_sessions SET status='unknown',updated=? WHERE session_id=? AND status='connecting'",
+                                   (time.time(), session_id)).rowcount)
 
 
 def session_response(session):

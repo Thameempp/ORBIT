@@ -70,11 +70,12 @@ class ReminderService:
         }, payload.remind_at.timestamp(), payload.remind_at.timestamp() + 86400, now)
         return self.get(reminder_id)
 
-    def change(self, reminder_id, *, expected_revision, action, payload=None, minutes=None, now=None):
+    def change(self, reminder_id, *, expected_revision, action, payload=None, minutes=None, sync_google=False, now=None):
         now = time.time() if now is None else now
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT * FROM automation_notifications WHERE id=?", (reminder_id,)).fetchone()
+            locking = ' FOR UPDATE' if self.store.dsn else ''
+            row = db.execute("SELECT * FROM automation_notifications WHERE id=?" + locking, (reminder_id,)).fetchone()
             if not row:
                 raise ReminderNotFound("Reminder not found.")
             if row["revision"] != expected_revision:
@@ -83,19 +84,24 @@ class ReminderService:
                 raise ReminderConflict("The previous call outcome is uncertain. Reconcile its call logs before scheduling another call.")
             before = reminder_record(row, self.timezone)
             data, due, expires, state, batch_id = json.loads(row["payload"]), row["due"], row["expires"], row["state"], row["batch_id"]
+            if data.get('google_sync') == 'pending':
+                raise ReminderConflict('Wait for the previous Google sync before editing this reminder.')
+            changes = {}
+            target = None
             if action in {"update", "snooze"}:
                 if action == "snooze":
                     if not isinstance(minutes, int) or isinstance(minutes, bool) or not 1 <= minutes <= 43200:
                         raise ValueError("Snooze minutes must be between 1 and 43200.")
                     target = datetime.fromtimestamp(now, timezone.utc) + timedelta(minutes=minutes)
                 else:
-                    changes = payload.model_dump(exclude_unset=True, exclude={"expected_revision"})
+                    changes = payload.model_dump(exclude_unset=True, exclude={"expected_revision", "sync_google"})
                     target = changes.pop("remind_at", None)
                     data.update(changes)
                 if target is not None:
                     self.future(target, now)
                     due, expires, state, batch_id = target.timestamp(), target.timestamp() + 86400, "pending", None
                     data["schedule_overridden"] = True
+                    data.pop('synced_local_date', None)
                     identity = reminder_source_identity(data)
                     if identity:
                         local_target = target.astimezone(ZoneInfo(self.timezone))
@@ -107,6 +113,8 @@ class ReminderService:
                             if reminder_source_identity(json.loads(sibling["payload"])) == identity:
                                 db.execute("UPDATE automation_notifications SET state='canceled',updated=? WHERE id=?", (now, sibling["id"]))
                                 self.store.audit(db, sibling["id"], sibling["revision"], "superseded", {"state": "pending"}, {"state": "canceled", "replacement_id": reminder_id}, now)
+                if not sync_google and changes:
+                    data['local_fields'] = sorted(set(data.get('local_fields', [])) | set(changes))
                 elif state in {"dispatching", "dispatched", "active"}:
                     raise ReminderConflict("The reminder is already in a call. Supply a new remind_at to schedule a follow-up.")
             elif action in {"complete", "cancel"}:
@@ -114,6 +122,10 @@ class ReminderService:
             else:
                 raise ValueError("Unknown reminder action.")
             revision = row["revision"] + 1
+            if sync_google:
+                from services.reminder_google_sync import queue_change
+
+                queue_change(db, reminder_id, revision, data, action, changes, target, now, self.timezone, row['scope'])
             db.execute("UPDATE automation_notifications SET payload=?,due=?,expires=?,state=?,batch_id=?,revision=?,updated=? WHERE id=?",
                        (json.dumps(data), due, expires, state, batch_id, revision, now, reminder_id))
             changed = db.execute("SELECT * FROM automation_notifications WHERE id=?", (reminder_id,)).fetchone()
@@ -122,7 +134,8 @@ class ReminderService:
         return {**after, "existing_call_may_continue": before["delivery_state"] in {"dispatching", "dispatched", "active"}}
 
     def update(self, reminder_id, payload: ReminderUpdate, *, now=None):
-        return self.change(reminder_id, expected_revision=payload.expected_revision, action="update", payload=payload, now=now)
+        return self.change(reminder_id, expected_revision=payload.expected_revision, action="update", payload=payload,
+                           sync_google=payload.sync_google, now=now)
 
     def history(self, reminder_id, *, limit=50, offset=0):
         self.get(reminder_id)

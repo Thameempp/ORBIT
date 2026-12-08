@@ -23,6 +23,7 @@ export interface Reminder {
   updated_at: string;
   batch_id: string | null;
   schedule_overridden: boolean;
+  google_sync?: "pending" | "synced" | "failed" | null;
   existing_call_may_continue?: boolean;
 }
 export interface ReminderPage {

@@ -47,4 +47,5 @@ def reminder_record(row, timezone_name):
         "created_at": datetime.fromtimestamp(row["created"], timezone.utc).isoformat(),
         "updated_at": datetime.fromtimestamp(row["updated"], timezone.utc).isoformat(),
         "batch_id": row["batch_id"], "schedule_overridden": payload.get("schedule_overridden", False),
+        "google_sync": payload.get("google_sync"),
     }

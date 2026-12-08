@@ -84,6 +84,15 @@ async def twilio_status(request: Request):
 
     def save():
         CallStore(settings.state_db).update_status(call_sid, status)
+        from services.call_reconciliation import apply_twilio_status
+        from services.outbound_store import OutboundStore
+        from services.sip_config import SIPSettings
+
+        try:
+            sip = SIPSettings.from_env(require_trunk=False, require_caller=False)
+        except ValueError:
+            return  # The legacy Programmable Voice route also runs without LiveKit.
+        apply_twilio_status(OutboundStore(sip.state_db), call_sid, status)
 
     await asyncio.to_thread(save)
     logger.info("Trial call status call_sid=%s status=%s", call_sid, status)

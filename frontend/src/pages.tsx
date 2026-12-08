@@ -804,6 +804,64 @@ export function AutomationControl({
     </div>
   );
 }
+const voiceTimingLabels = {
+  endpoint_ms: "End of speech → turn committed",
+  stt_final_ms: "End of speech → final transcript",
+  llm_first_token_ms: "Model request → first output",
+  tts_first_byte_ms: "Speech synthesis → first audio byte",
+  first_audio_ms: "End of speech → first playback",
+};
+
+function VoiceLatency() {
+  const query = useQuery({
+    queryKey: ["voice-latency"],
+    queryFn: ({ signal }) =>
+      api<{
+        turns: number;
+        window: number;
+        stages: Record<
+          string,
+          { count: number; p50: number | null; p95: number | null }
+        >;
+      }>("/voice/sessions/latency", { signal }),
+    refetchInterval: 15000,
+  });
+  return (
+    <section className="panel settings-panel" aria-label="Voice latency">
+      <PanelHeading title="Voice latency" />
+      <ErrorBox error={query.error} />
+      {query.data &&
+        (query.data.turns === 0 ? (
+          <p className="form-note">
+            Speak to Orbit to collect your first voice timings.
+          </p>
+        ) : (
+          <>
+            <p className="form-note">
+              {query.data.turns} measured turns. Latest {query.data.window}{" "}
+              kept.
+            </p>
+            <dl className="settings-list">
+              {Object.entries(voiceTimingLabels).map(([stage, label]) => {
+                const sample = query.data?.stages[stage];
+                return (
+                  <div key={stage}>
+                    <dt>{label}</dt>
+                    <dd>
+                      {sample?.count
+                        ? `p50 ${sample.p50} ms · p95 ${sample.p95} ms · ${sample.count} samples`
+                        : "—"}
+                    </dd>
+                  </div>
+                );
+              })}
+            </dl>
+          </>
+        ))}
+    </section>
+  );
+}
+
 export function Settings({ logout }: { logout: () => void }) {
   const workspace = useWorkspace();
   const data = workspace.data;
@@ -817,6 +875,7 @@ export function Settings({ logout }: { logout: () => void }) {
       />
       <ErrorBox error={workspace.error} />
       <div className="settings-grid">
+        <VoiceLatency />
         <section className="panel settings-panel">
           <PanelHeading title="Your assistant" />
           <AutomationControl />

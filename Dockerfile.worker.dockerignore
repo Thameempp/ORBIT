@@ -1,0 +1,16 @@
+**
+!Dockerfile.worker
+!backend/
+!backend/requirements.txt
+!backend/config.py
+!backend/database.py
+!backend/models.py
+!backend/schemas.py
+!backend/services/
+!backend/services/*.py
+!backend/voice/
+!backend/voice/*.py
+!backend/integration/
+!backend/integration/*.py
+!backend/integration/twilio/
+!backend/integration/twilio/*.py

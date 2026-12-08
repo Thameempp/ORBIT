@@ -10,9 +10,15 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 from routes.calls import require_api_token
 from services.browser_voice import create_browser_session, end_browser_session
 from services.conversations import ConversationStore
+from services.voice_latency import VoiceLatencyStore
 from voice.providers import provider_status
 
 router = APIRouter(prefix="/api/v1/voice/sessions", tags=["Browser voice"], dependencies=[Depends(require_api_token)])
+
+
+@router.get('/latency')
+def latency_summary():
+    return JSONResponse(VoiceLatencyStore().summary(), headers={'Cache-Control': 'no-store'})
 
 
 class VoiceInput(BaseModel):

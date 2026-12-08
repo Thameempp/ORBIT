@@ -13,6 +13,7 @@ class ReminderCreate(BaseModel):
 class ReminderRevision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_revision: int = Field(ge=1)
+    sync_google: bool = False
 
 
 class ReminderUpdate(ReminderRevision):
@@ -23,7 +24,7 @@ class ReminderUpdate(ReminderRevision):
 
     @model_validator(mode="after")
     def has_change(self):
-        fields = self.model_fields_set - {"expected_revision"}
+        fields = self.model_fields_set - {"expected_revision", "sync_google"}
         if not fields or any(getattr(self, key) is None for key in fields):
             raise ValueError("Supply a non-null title, notes or remind_at to update.")
         if self.title is not None and not self.title.strip():

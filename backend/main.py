@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
@@ -16,6 +17,7 @@ from routes.voice import router as voice_router
 from routes.conversations import router as conversations_router
 from routes.github import router as github_router
 from routes.connections import router as connections_router
+from routes.livekit_webhook import router as livekit_webhook_router
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 
@@ -25,7 +27,7 @@ async def lifespan(app):
     monitor_task = None
     try:
         settings = AutomationSettings.from_env()
-        if settings.enabled:
+        if settings.enabled or os.getenv('ORBIT_GOOGLE_REMINDER_SYNC_ENABLED', '').lower() == 'true':
             monitor_task = asyncio.create_task(AutomationMonitor(settings).run(), name="orbit-google-monitor")
     except (ValueError, RuntimeError) as error:
         logging.getLogger("uvicorn.error").error("Orbit automation could not start: %s", error)
@@ -41,6 +43,7 @@ async def lifespan(app):
 app = FastAPI(lifespan=lifespan)
 
 app.include_router(twilio_router)
+app.include_router(livekit_webhook_router)
 app.include_router(calls_router)
 app.include_router(google_router)
 app.include_router(automation_router)

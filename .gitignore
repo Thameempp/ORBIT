@@ -10,3 +10,7 @@ backend/tests/
 LEARNING.md
 data.jsonl
 project-status.md
+/AWS_DEPLOYMENT_GUIDE.md
+ORBIT_PROJECT_SUMMARY.md
+ORBIT_RELIABILITY_GUIDE.md 
+PRACTIQ_PROJECT_SUMMARY.md

@@ -143,6 +143,57 @@ async function enter() {
 }
 
 describe("workspace flows", () => {
+  it("shows voice percentiles and sample counts from the session metrics API", async () => {
+    handler = (path) =>
+      path === "/voice/sessions/latency"
+        ? response({
+            turns: 8,
+            window: 1000,
+            stages: { first_audio_ms: { count: 6, p50: 825, p95: 1410 } },
+          })
+        : undefined;
+    window.location.hash = "#/settings";
+    authenticated = true;
+    start();
+    const panel = await screen.findByRole("region", { name: "Voice latency" });
+    expect(
+      await within(panel).findByText("p50 825 ms · p95 1410 ms · 6 samples"),
+    ).toBeInTheDocument();
+  });
+
+  it("queues a Google update only when selected in the linked reminder editor", async () => {
+    const linked = {
+      ...reminder,
+      source_reference: { task_id: "task-1", task_list_id: "list-1" },
+    };
+    handler = (path, options) => {
+      if (path.startsWith("/reminders?"))
+        return response({ reminders: [linked], total: 1, next_offset: null });
+      if (path === "/reminders/r-1" && options.method === "PATCH")
+        return response({ ...linked, google_sync: "pending" });
+    };
+    window.location.hash = "#/reminders";
+    authenticated = true;
+    start();
+    const user = userEvent.setup();
+    await user.click(await screen.findByText(linked.title));
+    const sync = screen.getByRole("checkbox", {
+      name: "Also update the linked Google task",
+    });
+    expect(sync).not.toBeChecked();
+    await user.click(sync);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText("Saved in Orbit. Google sync is queued.");
+    const request = requests.find(
+      (item) =>
+        item.path === "/reminders/r-1" && item.options.method === "PATCH",
+    );
+    expect(JSON.parse(String(request?.options.body))).toMatchObject({
+      expected_revision: 4,
+      sync_google: true,
+    });
+  });
+
   it("saves the overview automatic-call switch for every source and updates the other controls", async () => {
     let paused = false;
     handler = (path, options) => {

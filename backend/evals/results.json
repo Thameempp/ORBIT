@@ -1,0 +1,369 @@
+{
+  "requested_this_run": 6,
+  "attempted_this_run": 6,
+  "attempted": 50,
+  "scored": 50,
+  "errors": 0,
+  "tool_correct": 47,
+  "tool_and_arguments_correct": 47,
+  "cases": [
+    {
+      "id": 1,
+      "expected": "current_datetime",
+      "predicted": "current_datetime",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 2,
+      "expected": "list_reminders",
+      "predicted": "list_reminders",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 3,
+      "expected": "list_reminders",
+      "predicted": "list_reminders",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 4,
+      "expected": "list_reminders",
+      "predicted": "list_reminders",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 5,
+      "expected": "get_reminder",
+      "predicted": "get_reminder",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 6,
+      "expected": "create_reminder",
+      "predicted": "create_reminder",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 7,
+      "expected": "snooze_reminder",
+      "predicted": "snooze_reminder",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 8,
+      "expected": "cancel_reminder",
+      "predicted": "cancel_reminder",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 9,
+      "expected": "complete_reminder",
+      "predicted": "complete_reminder",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 10,
+      "expected": "update_reminder",
+      "predicted": "update_reminder",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 11,
+      "expected": "search_email",
+      "predicted": "search_email",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 12,
+      "expected": "search_email",
+      "predicted": "search_email",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 13,
+      "expected": "search_email",
+      "predicted": "search_email",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 14,
+      "expected": "search_email",
+      "predicted": "search_email",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 15,
+      "expected": "read_email",
+      "predicted": "read_email",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 16,
+      "expected": "read_email",
+      "predicted": "read_email",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 17,
+      "expected": "draft_email",
+      "predicted": "draft_email",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 18,
+      "expected": "send_email",
+      "predicted": "send_email",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 19,
+      "expected": "list_google_task_lists",
+      "predicted": "list_google_task_lists",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 20,
+      "expected": "list_google_tasks",
+      "predicted": "list_google_tasks",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 21,
+      "expected": "search_google_tasks",
+      "predicted": "search_google_tasks",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 22,
+      "expected": "search_google_tasks",
+      "predicted": "search_google_tasks",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 23,
+      "expected": "search_google_tasks",
+      "predicted": "list_google_task_lists",
+      "tool_correct": false,
+      "arguments_correct": false
+    },
+    {
+      "id": 24,
+      "expected": "get_google_task",
+      "predicted": "get_google_task",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 25,
+      "expected": "create_google_task_list",
+      "predicted": "create_google_task_list",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 26,
+      "expected": "create_google_task",
+      "predicted": "list_google_task_lists",
+      "tool_correct": false,
+      "arguments_correct": false
+    },
+    {
+      "id": 27,
+      "expected": "create_google_task",
+      "predicted": "create_google_task",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 28,
+      "expected": "complete_google_task",
+      "predicted": "complete_google_task",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 29,
+      "expected": "update_google_task",
+      "predicted": "update_google_task",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 30,
+      "expected": "update_google_task",
+      "predicted": "update_google_task",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 31,
+      "expected": "list_calendar_events",
+      "predicted": "list_calendar_events",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 32,
+      "expected": "list_calendar_events",
+      "predicted": "current_datetime",
+      "tool_correct": false,
+      "arguments_correct": false
+    },
+    {
+      "id": 33,
+      "expected": "list_calendar_events",
+      "predicted": "list_calendar_events",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 34,
+      "expected": "create_calendar_event",
+      "predicted": "create_calendar_event",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 35,
+      "expected": "create_calendar_event",
+      "predicted": "create_calendar_event",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 36,
+      "expected": "list_github_repositories",
+      "predicted": "list_github_repositories",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 37,
+      "expected": "list_github_repositories",
+      "predicted": "list_github_repositories",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 38,
+      "expected": "search_github_repositories",
+      "predicted": "search_github_repositories",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 39,
+      "expected": "search_github_repositories",
+      "predicted": "search_github_repositories",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 40,
+      "expected": "search_github_repositories",
+      "predicted": "search_github_repositories",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 41,
+      "expected": "read_github_repository",
+      "predicted": "read_github_repository",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 42,
+      "expected": "list_github_issues",
+      "predicted": "list_github_issues",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 43,
+      "expected": "list_github_issues",
+      "predicted": "list_github_issues",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 44,
+      "expected": "read_github_issue",
+      "predicted": "read_github_issue",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 45,
+      "expected": "list_github_pull_requests",
+      "predicted": "list_github_pull_requests",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 46,
+      "expected": "list_github_pull_requests",
+      "predicted": "list_github_pull_requests",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 47,
+      "expected": "read_github_pull_request",
+      "predicted": "read_github_pull_request",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 48,
+      "expected": "read_github_file",
+      "predicted": "read_github_file",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 49,
+      "expected": "read_github_file",
+      "predicted": "read_github_file",
+      "tool_correct": true,
+      "arguments_correct": true
+    },
+    {
+      "id": 50,
+      "expected": "repair_connection",
+      "predicted": "repair_connection",
+      "tool_correct": true,
+      "arguments_correct": true
+    }
+  ],
+  "tool_accuracy": 0.94,
+  "tool_and_arguments_accuracy": 0.94,
+  "measurement": "Live configured Gemini; scored responses were retained across provider-only retries.",
+  "provider_errors_by_run": [
+    19,
+    6,
+    0
+  ]
+}

@@ -43,6 +43,7 @@ from voice.budget import HistoryBudget
 from voice.providers import create_voice_tts, provider_status, refresh_google_credentials, refresh_tts_credentials
 from voice.speech import SpeechSettings, refresh_speech_credentials
 from voice.latency import attach_latency_logging
+from voice.tool_access import allowed, filter_tool_calls
 from voice.ending import ENDING_INSTRUCTIONS, create_end_call_tools
 from voice.continuation import CONTINUATION_INSTRUCTIONS, ResponseContinuation, protect_duplicate_tools
 from livekit.agents.voice import ModelSettings
@@ -59,6 +60,10 @@ else:
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(BACKEND_DIR / ".env")
+
+if os.getenv('ORBIT_TURN_PROFILE', '').strip().lower() == 'semantic':
+    # Register the local model before AgentServer creates its inference process.
+    from livekit.plugins import turn_detector
 
 
 class DefaultAgent(Agent):
@@ -127,6 +132,8 @@ class DefaultAgent(Agent):
             self.opening.cancel()
         latest_user = next((item for item in reversed(chat_ctx.items)
                             if item.type == 'message' and item.role == 'user'), None)
+        utterance = latest_user.text_content or '' if latest_user else ''
+        tools = [tool for tool in tools if allowed(tool.id, utterance)]
         if latest_user:
             await self.greeting_policy.begin_turn(latest_user)
         context = self.history_budget.prune(chat_ctx)
@@ -139,6 +146,7 @@ class DefaultAgent(Agent):
             context.items.insert(0, ChatMessage(role='system', content=[self.interview.state_prompt()]))
         source = Agent.default.llm_node(self, context, [] if resuming else tools,
                                         ModelSettings(tool_choice='none') if resuming else model_settings)
+        source = filter_tool_calls(source, utterance)
         first_hello = (self.greeting_policy.generations == 1 and latest_user and
                        self.greeting_policy.allows_first_hello(latest_user.text_content or ''))
         requested_wording = latest_user and self.greeting_policy.requested_wording(latest_user.text_content or '')
@@ -267,7 +275,8 @@ async def entrypoint(ctx: JobContext):
             return
 
     attach_terminal_transcription(session, room_name=ctx.room.name)
-    attach_latency_logging(session, room_name=ctx.room.name)
+    latency = attach_latency_logging(session, room_name=ctx.room.name)
+    ctx.add_shutdown_callback(latency.close)
 
     async def mark_ready():
         if call:

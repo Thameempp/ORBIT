@@ -1,0 +1,50 @@
+{"id": 1, "utterance": "What time is it for me?", "tool": "current_datetime", "arguments": {}}
+{"id": 2, "utterance": "Show my reminders.", "tool": "list_reminders", "arguments": {}}
+{"id": 3, "utterance": "Look for a reminder about the report.", "tool": "list_reminders", "arguments": {"query": "report"}}
+{"id": 4, "utterance": "Show 3 upcoming reminders.", "tool": "list_reminders", "arguments": {"limit": 3, "status": "scheduled"}}
+{"id": 5, "utterance": "Read reminder rem-42.", "tool": "get_reminder", "arguments": {"reminder_id": "rem-42"}}
+{"id": 6, "utterance": "Create a phone reminder called Submit report at 6 PM on December 18, 2026, India time.", "tool": "create_reminder", "arguments": {"title": "Submit report", "remind_at": "2026-12-18T18:00:00+05:30"}}
+{"id": 7, "utterance": "Snooze reminder rem-42, revision 3, for 30 minutes.", "tool": "snooze_reminder", "arguments": {"reminder_id": "rem-42", "expected_revision": 3, "minutes": 30}}
+{"id": 8, "utterance": "Cancel reminder rem-42, revision 3.", "tool": "cancel_reminder", "arguments": {"reminder_id": "rem-42", "expected_revision": 3}}
+{"id": 9, "utterance": "Complete reminder rem-42, revision 3.", "tool": "complete_reminder", "arguments": {"reminder_id": "rem-42", "expected_revision": 3}}
+{"id": 10, "utterance": "Rename reminder rem-42, revision 3, to Submit final report.", "tool": "update_reminder", "arguments": {"reminder_id": "rem-42", "expected_revision": 3, "title": "Submit final report"}}
+{"id": 11, "utterance": "Show my unread emails.", "tool": "search_email", "arguments": {"query": "is:unread"}}
+{"id": 12, "utterance": "Find messages from alex@example.test.", "tool": "search_email", "arguments": {"query": "from:alex@example.test"}}
+{"id": 13, "utterance": "Search Gmail for subject invoice.", "tool": "search_email", "arguments": {"query": "subject:invoice"}}
+{"id": 14, "utterance": "Search Gmail for messages with attachments.", "tool": "search_email", "arguments": {"query": "has:attachment"}}
+{"id": 15, "utterance": "Read email message mail-17.", "tool": "read_email", "arguments": {"message_id": "mail-17"}}
+{"id": 16, "utterance": "Read email message mail-18 and tell me what it says.", "tool": "read_email", "arguments": {"message_id": "mail-18"}}
+{"id": 17, "utterance": "Draft an email to alex@example.test with subject Schedule and body I am free Tuesday.", "tool": "draft_email", "arguments": {"to": "alex@example.test", "subject": "Schedule", "body": "I am free Tuesday."}}
+{"id": 18, "utterance": "Send an email to alex@example.test with subject Schedule saying I am free Tuesday.", "tool": "send_email", "arguments": {"to": "alex@example.test", "subject": "Schedule", "body": "I am free Tuesday."}}
+{"id": 19, "utterance": "Show my Google task lists.", "tool": "list_google_task_lists", "arguments": {}}
+{"id": 20, "utterance": "Show tasks in the Google task list list-work.", "tool": "list_google_tasks", "arguments": {"task_list_id": "list-work"}}
+{"id": 21, "utterance": "Find the Google task about IDE code review.", "tool": "search_google_tasks", "arguments": {"query": "IDE code review"}}
+{"id": 22, "utterance": "Find pending Google tasks about invoices.", "tool": "search_google_tasks", "arguments": {"query": "invoices", "show_completed": false}}
+{"id": 23, "utterance": "Find the budget task in Google task list list-work.", "tool": "search_google_tasks", "arguments": {"query": "budget", "task_list_id": "list-work"}}
+{"id": 24, "utterance": "Read Google task task-7 from list-work.", "tool": "get_google_task", "arguments": {"task_id": "task-7", "task_list_id": "list-work"}}
+{"id": 25, "utterance": "Create a Google task list called Research.", "tool": "create_google_task_list", "arguments": {"title": "Research"}}
+{"id": 26, "utterance": "Create a Google task called Submit report in list-work.", "tool": "create_google_task", "arguments": {"title": "Submit report", "task_list_id": "list-work"}}
+{"id": 27, "utterance": "Create a Google task titled Review notes due December 18, 2026.", "tool": "create_google_task", "arguments": {"title": "Review notes", "due_date": "2026-12-18"}}
+{"id": 28, "utterance": "Complete Google task task-7 in list-work.", "tool": "complete_google_task", "arguments": {"task_id": "task-7", "task_list_id": "list-work"}}
+{"id": 29, "utterance": "Rename Google task task-7 in list-work to Review figures.", "tool": "update_google_task", "arguments": {"task_id": "task-7", "task_list_id": "list-work", "title": "Review figures"}}
+{"id": 30, "utterance": "Update the notes of Google task task-7 in list-work to Check the appendix.", "tool": "update_google_task", "arguments": {"task_id": "task-7", "task_list_id": "list-work", "notes": "Check the appendix."}}
+{"id": 31, "utterance": "Show upcoming Google Calendar events.", "tool": "list_calendar_events", "arguments": {}}
+{"id": 32, "utterance": "Show the next 3 Google Calendar events.", "tool": "list_calendar_events", "arguments": {"limit": 3}}
+{"id": 33, "utterance": "Show my calendar between 9 and 11 AM on December 18, 2026, India time.", "tool": "list_calendar_events", "arguments": {"time_min": "2026-12-18T09:00:00+05:30", "time_max": "2026-12-18T11:00:00+05:30"}}
+{"id": 34, "utterance": "Create a calendar event called Team check-in on December 18, 2026, from 9 to 9:30 AM India time.", "tool": "create_calendar_event", "arguments": {"summary": "Team check-in", "start": "2026-12-18T09:00:00+05:30", "end": "2026-12-18T09:30:00+05:30"}}
+{"id": 35, "utterance": "Set up a personal calendar event called Focus time on December 18, 2026, from 2 to 3 PM India time.", "tool": "create_calendar_event", "arguments": {"summary": "Focus time", "start": "2026-12-18T14:00:00+05:30", "end": "2026-12-18T15:00:00+05:30"}}
+{"id": 36, "utterance": "Show my GitHub repositories.", "tool": "list_github_repositories", "arguments": {}}
+{"id": 37, "utterance": "Show page 2 of my GitHub repositories.", "tool": "list_github_repositories", "arguments": {"page": 2}}
+{"id": 38, "utterance": "Is there a GitHub repo named Practic?", "tool": "search_github_repositories", "arguments": {"query": "Practic"}}
+{"id": 39, "utterance": "Find a GitHub repo named Orbit owned by acme.", "tool": "search_github_repositories", "arguments": {"query": "Orbit", "owner": "acme"}}
+{"id": 40, "utterance": "Find a repo named Orbit on GitHub, exact matches only.", "tool": "search_github_repositories", "arguments": {"query": "Orbit", "include_similar": false}}
+{"id": 41, "utterance": "Read repository details for acme/orbit.", "tool": "read_github_repository", "arguments": {"owner": "acme", "repository": "orbit"}}
+{"id": 42, "utterance": "Show open issues in acme/orbit.", "tool": "list_github_issues", "arguments": {"owner": "acme", "repository": "orbit", "state": "open"}}
+{"id": 43, "utterance": "Show closed issues in acme/orbit.", "tool": "list_github_issues", "arguments": {"owner": "acme", "repository": "orbit", "state": "closed"}}
+{"id": 44, "utterance": "Read issue 7 in acme/orbit.", "tool": "read_github_issue", "arguments": {"owner": "acme", "repository": "orbit", "number": 7}}
+{"id": 45, "utterance": "Show open pull requests in acme/orbit.", "tool": "list_github_pull_requests", "arguments": {"owner": "acme", "repository": "orbit", "state": "open"}}
+{"id": 46, "utterance": "Show closed pull requests in acme/orbit.", "tool": "list_github_pull_requests", "arguments": {"owner": "acme", "repository": "orbit", "state": "closed"}}
+{"id": 47, "utterance": "Read pull request 12 in acme/orbit.", "tool": "read_github_pull_request", "arguments": {"owner": "acme", "repository": "orbit", "number": 12}}
+{"id": 48, "utterance": "Read README.md in acme/orbit on the main branch.", "tool": "read_github_file", "arguments": {"owner": "acme", "repository": "orbit", "path": "README.md", "ref": "main"}}
+{"id": 49, "utterance": "Read the file docs/setup.md in acme/orbit.", "tool": "read_github_file", "arguments": {"owner": "acme", "repository": "orbit", "path": "docs/setup.md"}}
+{"id": 50, "utterance": "Fix my Google connection.", "tool": "repair_connection", "arguments": {"provider": "google"}}
